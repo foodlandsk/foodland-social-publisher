@@ -112,9 +112,18 @@ def generate_draft(market,kind,item_id):
                 db.execute('INSERT OR IGNORE INTO drafts(market,kind,item_id,title,url,image,body,created,updated) VALUES(?,?,?,?,?,?,?,?,?)',
                     (market,kind,item_id,record.get('title',''),tracked_url(url,kind),record.get('image',''),body,now(),now()))
                 db.execute("UPDATE copy_attempts SET status='ok' WHERE id=?",(attempt,))
-        except Exception:
+        except Exception as exc:
+            status = 'error:' + type(exc).__name__
+            if isinstance(exc, urllib.error.HTTPError):
+                status = 'HTTP ' + str(exc.code)
+                try:
+                    code = json.loads(exc.read(65536)).get('error',{}).get('code')
+                    if isinstance(code,str) and re.fullmatch(r'[a-zA-Z0-9_]{1,80}',code):
+                        status += ' ' + code
+                except Exception:
+                    pass
             with copy_db() as db:
-                db.execute("UPDATE copy_attempts SET status='error' WHERE id=?",(attempt,))
+                db.execute("UPDATE copy_attempts SET status=? WHERE id=?",(status,attempt))
     finally:
         COPY_LOCK.release()
 
