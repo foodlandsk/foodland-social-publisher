@@ -27,7 +27,7 @@ def dashboard():
     run_rows = ''.join(f'<tr><td>{esc(r["created"])}</td><td>{esc(r["market"])}</td><td>{esc(r["kind"])}</td><td>{esc(r["status"])}</td><td>{r["count"]}</td><td>{esc(r["detail"])}</td></tr>' for r in runs)
     return f'''<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foodland Social Publisher</title><style>
     *{{box-sizing:border-box}}body{{margin:0;background:#f5f7f5;color:#182a22;font:15px system-ui,sans-serif}}header{{background:#154b38;color:white;padding:28px 5vw}}h1{{margin:0;font-size:26px}}main{{max-width:1180px;margin:auto;padding:24px}}section{{background:white;border:1px solid #dce5df;border-radius:12px;padding:20px;margin-bottom:20px;overflow:auto}}table{{border-collapse:collapse;width:100%;min-width:500px}}th,td{{padding:12px;text-align:left;border-bottom:1px solid #e8eee9}}th{{color:#527263;font-size:12px;text-transform:uppercase}}button{{background:#147345;color:white;border:0;border-radius:8px;padding:12px 20px;font-weight:600;cursor:pointer}}.badge{{background:#e8f4e8;color:#166534;border-radius:20px;padding:6px 12px;font-weight:600}}.muted{{color:#64776c}}h2{{margin:0 0 16px;font-size:19px}}
-    </style><header><h1>Foodland Social Publisher</h1><p>Content Scanner + AI Copywriter v0.2 · bezpečný testovací režim</p></header><main><section><span class="badge">Publikovanie vypnuté</span> <a href="/copywriter">AI Copywriter →</a><p class="muted">Prvá kontrola vytvorí základ katalógu. Nové záznamy sa následne evidujú na kontrolu.</p><form method="post" action="/scan"><button>Spustiť kontrolu</button></form></section><section><h2>Jazykové mutácie</h2><table><thead><tr><th>Trh</th><th>Doména</th><th>Produkty</th><th>Recepty*</th><th>Články*</th></tr></thead><tbody>{markets}</tbody></table><p class="muted">* Kandidáti z výpisov, vyžadujú redakčnú kontrolu.</p></section><section><h2>História zistených zmien</h2><table><thead><tr><th>Čas UTC</th><th>Trh</th><th>Udalosť</th><th>Obsah</th><th>Stav</th></tr></thead><tbody>{event_rows or '<tr><td colspan="5">Zatiaľ bez zmien.</td></tr>'}</tbody></table></section><section><h2>Posledné kontroly</h2><table><thead><tr><th>Čas UTC</th><th>Trh</th><th>Typ</th><th>Stav</th><th>Počet</th><th>Detail</th></tr></thead><tbody>{run_rows or '<tr><td colspan="6">Zatiaľ bez kontrol.</td></tr>'}</tbody></table></section></main></html>'''
+    </style><header><h1>Foodland Social Publisher</h1><p>Content Scanner + AI Copywriter + Facebook Publisher v0.3</p></header><main><section><span class="badge">Iba manuálne publikovanie</span> <a href="/copywriter">AI Copywriter →</a> · <a href="/publisher">Facebook Publisher →</a><p class="muted">Prvá kontrola vytvorí základ katalógu. Nové záznamy sa následne evidujú na kontrolu.</p><form method="post" action="/scan"><button>Spustiť kontrolu</button></form></section><section><h2>Jazykové mutácie</h2><table><thead><tr><th>Trh</th><th>Doména</th><th>Produkty</th><th>Recepty*</th><th>Články*</th></tr></thead><tbody>{markets}</tbody></table><p class="muted">* Kandidáti z výpisov, vyžadujú redakčnú kontrolu.</p></section><section><h2>História zistených zmien</h2><table><thead><tr><th>Čas UTC</th><th>Trh</th><th>Udalosť</th><th>Obsah</th><th>Stav</th></tr></thead><tbody>{event_rows or '<tr><td colspan="5">Zatiaľ bez zmien.</td></tr>'}</tbody></table></section><section><h2>Posledné kontroly</h2><table><thead><tr><th>Čas UTC</th><th>Trh</th><th>Typ</th><th>Stav</th><th>Počet</th><th>Detail</th></tr></thead><tbody>{run_rows or '<tr><td colspan="6">Zatiaľ bez kontrol.</td></tr>'}</tbody></table></section></main></html>'''
 
 
 
@@ -51,6 +51,12 @@ def copy_db():
       image TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
       state TEXT NOT NULL DEFAULT 'draft', created TEXT NOT NULL,
       updated TEXT NOT NULL, UNIQUE(market,kind,item_id));
+    CREATE TABLE IF NOT EXISTS fb_posts (
+      draft_id INTEGER PRIMARY KEY, market TEXT NOT NULL, page_id TEXT NOT NULL,
+      status TEXT NOT NULL, post_id TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
+      created TEXT NOT NULL, updated TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS fb_checks (
+      id INTEGER PRIMARY KEY, market TEXT, status TEXT, created TEXT);
     CREATE TABLE IF NOT EXISTS copy_attempts (
       id INTEGER PRIMARY KEY, market TEXT, kind TEXT, item_id TEXT,
       created TEXT NOT NULL, status TEXT NOT NULL);
@@ -156,7 +162,7 @@ def copywriter(query):
     for r in drafts:
         cards+=f'<section><h3>{esc(r["title"])} · {esc(r["market"])} · {esc(r["state"])}</h3><p><a href="{esc(r["url"])}" rel="noreferrer">Zdroj / UTM odkaz</a></p><form method="post" action="/draft"><input type="hidden" name="id" value="{r["id"]}"><textarea name="body" maxlength="3000" required rows="6">{esc(r["body"])}</textarea><p><button name="action" value="save">Uložiť</button> <button name="action" value="approve">Schváliť</button> <button name="action" value="reject">Zamietnuť</button></p></form><p>Odkaz sa pripája samostatne: {esc(r["url"])}</p></section>'
     logs=''.join(f'<li>{esc(r["created"])} — {esc(r["status"])}</li>' for r in attempts)
-    return f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foodland AI Copywriter</title><style>body{{font:16px system-ui;background:#f5f7f5;color:#182a22;margin:auto;max-width:1100px;padding:24px}}section{{background:white;padding:20px;border-radius:12px;margin:16px 0;overflow:auto}}table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;text-align:left;border-bottom:1px solid #ddd}}button{{background:#147345;color:white;border:0;padding:10px;border-radius:7px}}button:disabled{{opacity:.5}}textarea{{width:100%;box-sizing:border-box;font:inherit}}input{{padding:8px}}a{{color:#145b3c;overflow-wrap:anywhere}}</style><h1>AI Copywriter v0.2</h1><p><a href="/">← Dashboard</a> | <a href="/copywriter">Obnoviť</a></p><p>Publikovanie je vypnuté. API: {"pripravené" if ready else "chýba OPENAI_API_KEY"}. Automatika: {esc(os.getenv("COPY_AUTO","false"))}. Denný limit pokusov: {esc(os.getenv("COPY_DAILY_LIMIT","5"))}.</p><section><h2>Vybrať obsah</h2><p>Recepty a články sú kandidáti — pred generovaním over zdroj. Koncept sa pripraví na pozadí; obnov stránku.</p><form method="get" action="/copywriter"><input name="q" value="{esc(search)}" placeholder="Hľadať názov"><button>Hľadať</button></form><table><tr><th>Trh</th><th>Typ</th><th>Názov</th><th>Akcia</th></tr>{forms}</table></section><h2>Koncepty na schválenie</h2>{cards or "<p>Zatiaľ bez konceptov.</p>"}<section><h2>Posledné pokusy</h2><ul>{logs}</ul></section></html>'
+    return f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foodland AI Copywriter</title><style>body{{font:16px system-ui;background:#f5f7f5;color:#182a22;margin:auto;max-width:1100px;padding:24px}}section{{background:white;padding:20px;border-radius:12px;margin:16px 0;overflow:auto}}table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;text-align:left;border-bottom:1px solid #ddd}}button{{background:#147345;color:white;border:0;padding:10px;border-radius:7px}}button:disabled{{opacity:.5}}textarea{{width:100%;box-sizing:border-box;font:inherit}}input{{padding:8px}}a{{color:#145b3c;overflow-wrap:anywhere}}</style><h1>AI Copywriter v0.2</h1><p><a href="/">← Dashboard</a> | <a href="/copywriter">Obnoviť</a></p><p>Publikovanie len cez <a href="/publisher">Facebook Publisher</a>. API: {"pripravené" if ready else "chýba OPENAI_API_KEY"}. Automatika: {esc(os.getenv("COPY_AUTO","false"))}. Denný limit pokusov: {esc(os.getenv("COPY_DAILY_LIMIT","5"))}.</p><section><h2>Vybrať obsah</h2><p>Recepty a články sú kandidáti — pred generovaním over zdroj. Koncept sa pripraví na pozadí; obnov stránku.</p><form method="get" action="/copywriter"><input name="q" value="{esc(search)}" placeholder="Hľadať názov"><button>Hľadať</button></form><table><tr><th>Trh</th><th>Typ</th><th>Názov</th><th>Akcia</th></tr>{forms}</table></section><h2>Koncepty na schválenie</h2>{cards or "<p>Zatiaľ bez konceptov.</p>"}<section><h2>Posledné pokusy</h2><ul>{logs}</ul></section></html>'
 
 def draft_action(form):
     try: ident=int(form.get('id',[''])[0])
@@ -165,7 +171,128 @@ def draft_action(form):
     state={'save':'draft','approve':'approved','reject':'rejected'}.get(form.get('action',[''])[0])
     if not state or not body or len(body)>3000: return False
     with copy_db() as db:
-        return bool(db.execute('UPDATE drafts SET body=?,state=?,updated=? WHERE id=?',(body,state,now(),ident)).rowcount)
+        return bool(db.execute('UPDATE drafts SET body=?,state=?,updated=? WHERE id=? AND state IN (\'draft\',\'approved\',\'rejected\')',(body,state,now(),ident)).rowcount)
+
+
+
+# Facebook Publisher v0.3: explicit manual publish only.
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError('Unexpected redirect')
+
+def fb_config(market):
+    if market not in MARKETS: return None
+    page=os.getenv('FB_PAGE_ID_'+market,'').strip()
+    token=os.getenv('FB_PAGE_TOKEN_'+market,'').strip()
+    version=os.getenv('FB_GRAPH_VERSION','v26.0')
+    if not re.fullmatch(r'[0-9]{5,30}',page) or not token or not re.fullmatch(r'v[0-9]+\.0',version): return None
+    return page,token,version
+
+def graph(market, path, fields=None):
+    cfg=fb_config(market)
+    if not cfg: raise ValueError('Missing configuration')
+    page,token,version=cfg
+    url='https://graph.facebook.com/'+version+'/'+path
+    headers={'Authorization':'Bearer '+token}
+    data=None
+    if fields is not None:
+        data=json.dumps(fields).encode()
+        headers['Content-Type']='application/json'
+    req=urllib.request.Request(url,data=data,headers=headers)
+    with urllib.request.build_opener(NoRedirect()).open(req,timeout=25) as response:
+        result=json.loads(response.read(500000))
+    if not isinstance(result,dict) or 'error' in result: raise ValueError('Graph response error')
+    return result
+
+def fb_identity(market):
+    cfg=fb_config(market)
+    if not cfg: raise ValueError('Missing configuration')
+    result=graph(market,'me?fields=id,name')
+    if str(result.get('id'))!=cfg[0]: raise ValueError('Page identity mismatch')
+    return str(result.get('name',''))[:200]
+
+def fb_error(exc):
+    if isinstance(exc,urllib.error.HTTPError):
+        code='HTTP '+str(exc.code)
+        try:
+            obj=json.loads(exc.read(65536)).get('error',{})
+            for field in ('code','error_subcode'):
+                val=obj.get(field)
+                if isinstance(val,int): code+=' '+str(val)
+        except Exception: pass
+        return code
+    return type(exc).__name__
+
+def publish_enabled():
+    return os.getenv('FB_PUBLISH_ENABLED','false').lower()=='true'
+
+def fb_check(market):
+    try: status='OK: '+fb_identity(market)
+    except Exception as exc: status='Chyba: '+fb_error(exc)
+    with copy_db() as db:
+        db.execute('INSERT INTO fb_checks(market,status,created) VALUES(?,?,?)',(market,status,now()))
+
+def publish_draft(ident, expected):
+    # The fingerprint binds the exact approved text/link the admin previewed.
+    if not publish_enabled(): return False
+    with copy_db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row=db.execute("SELECT * FROM drafts WHERE id=? AND state='approved'",(ident,)).fetchone()
+        if not row or not fb_config(row['market']) or not hmac.compare_digest(fb_fingerprint(row),expected):
+            return False
+        if not allowed_url(row['url'],MARKETS[row['market']][0]): return False
+        if db.execute('SELECT 1 FROM fb_posts WHERE draft_id=?',(ident,)).fetchone(): return False
+        page=fb_config(row['market'])[0]
+        # Durable reservation BEFORE network call. No automatic retry after uncertain outcome.
+        db.execute("INSERT INTO fb_posts(draft_id,market,page_id,status,created,updated) VALUES(?,?,?,'sending',?,?)",
+                   (ident,row['market'],page,now(),now()))
+        db.execute("UPDATE drafts SET state='publishing' WHERE id=?",(ident,))
+    try:
+        fb_identity(row['market'])
+    except Exception as exc:
+        # No write request was made, but retain audit record for manual review.
+        with copy_db() as db:
+            db.execute("UPDATE fb_posts SET status='blocked',detail=?,updated=? WHERE draft_id=?",(fb_error(exc),now(),ident))
+            db.execute("UPDATE drafts SET state='publish_blocked' WHERE id=?",(ident,))
+        return False
+    try:
+        result=graph(row['market'],page+'/feed',{'message':row['body'],'link':row['url'],'published':True})
+        post_id=str(result.get('id',''))
+        if not re.fullmatch(r'[0-9]+(?:_[0-9]+)?',post_id): raise ValueError('Missing post ID')
+        with copy_db() as db:
+            db.execute("UPDATE fb_posts SET status='published',post_id=?,updated=? WHERE draft_id=?",(post_id,now(),ident))
+            db.execute("UPDATE drafts SET state='published',updated=? WHERE id=?",(now(),ident))
+        return True
+    except Exception as exc:
+        with copy_db() as db:
+            db.execute("UPDATE fb_posts SET status='uncertain',detail=?,updated=? WHERE draft_id=?",(fb_error(exc),now(),ident))
+            db.execute("UPDATE drafts SET state='publish_uncertain' WHERE id=?",(ident,))
+        return False
+
+def fb_fingerprint(row):
+    import hashlib
+    return hashlib.sha256(json.dumps([row['id'],row['market'],row['body'],row['url'],row['updated']],ensure_ascii=False).encode()).hexdigest()
+
+def publisher():
+    with copy_db() as db:
+        drafts=db.execute("SELECT * FROM drafts WHERE state='approved' ORDER BY id DESC LIMIT 100").fetchall()
+        posts=db.execute("SELECT p.*,d.title FROM fb_posts p JOIN drafts d ON d.id=p.draft_id ORDER BY p.created DESC LIMIT 100").fetchall()
+        checks=db.execute("SELECT * FROM fb_checks ORDER BY id DESC LIMIT 15").fetchall()
+    connections=''
+    for market in MARKETS:
+        cfg=fb_config(market)
+        connections+=f'<li>{market} — {("Page ID "+esc(cfg[0])) if cfg else "nepripojené"} <form style="display:inline" method="post" action="/fb-check"><input type="hidden" name="market" value="{market}"><button {"disabled" if not cfg else ""}>Overiť spojenie</button></form></li>'
+    cards=''
+    for d in drafts:
+        cfg=fb_config(d['market'])
+        enabled=publish_enabled() and bool(cfg)
+        cards+=f'<section><h3>{esc(d["title"])} · {esc(d["market"])}</h3><p>Cieľ: Facebook Page ID {esc(cfg[0]) if cfg else "nepripojená"}</p><pre>{esc(d["body"])}</pre><p><a href="{esc(d["url"])}" rel="noreferrer">Odkaz s UTM</a></p><form method="post" action="/fb-publish"><input type="hidden" name="id" value="{d["id"]}"><input type="hidden" name="fingerprint" value="{fb_fingerprint(d)}"><label><input type="checkbox" name="confirm" value="yes" required> Potvrdzujem verejné zverejnenie presne tohto statusu na uvedenej stránke.</label><p><button {"disabled" if not enabled else ""}>Zverejniť na Facebooku</button></p></form></section>'
+    history=''
+    for p in posts:
+        link=f'<a href="https://www.facebook.com/{esc(p["post_id"])}">Otvoriť príspevok</a>' if p['status']=='published' and re.fullmatch(r'[0-9]+(?:_[0-9]+)?',p['post_id'] or '') else 'Over ručne na Facebooku; neopakuj naslepo.'
+        history+=f'<li>{esc(p["created"])} · {esc(p["title"])} · {esc(p["market"])} · {esc(p["status"])} · {esc(p["detail"])} · {link}</li>'
+    log=''.join(f'<li>{esc(r["created"])} · {esc(r["market"])} · {esc(r["status"])}</li>' for r in checks)
+    return f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Facebook Publisher</title><style>body{{font:16px system-ui;background:#f5f7f5;color:#182a22;margin:auto;max-width:1000px;padding:24px}}section{{background:white;padding:20px;border-radius:12px;margin:16px 0}}button{{background:#147345;color:white;border:0;padding:10px;border-radius:7px}}button:disabled{{opacity:.5}}pre{{white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}}li{{margin:8px 0}}a{{color:#145b3c}}</style><h1>Facebook Publisher v0.3</h1><p><a href="/">Dashboard</a> · <a href="/copywriter">AI Copywriter</a></p><p>Manuálne publikovanie: {"povolené" if publish_enabled() else "vypnuté"}. Automatické publikovanie nie je implementované.</p><section><h2>Pripojenie stránok</h2><ul>{connections}</ul><h3>Kontroly spojenia</h3><ul>{log}</ul></section><h2>Schválené koncepty</h2>{cards or "<p>Najprv schváľ koncept v AI Copywriteri.</p>"}<section><h2>História publikovania</h2><ul>{history}</ul></section></html>'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -193,10 +320,11 @@ class Handler(BaseHTTPRequestHandler):
         elif self.authorized():
             if self.path=='/': self.respond(200,dashboard(),'text/html; charset=utf-8')
             elif urllib.parse.urlsplit(self.path).path=='/copywriter': self.respond(200,copywriter(urllib.parse.urlsplit(self.path).query),'text/html; charset=utf-8')
+            elif self.path=='/publisher': self.respond(200,publisher(),'text/html; charset=utf-8')
             else: self.respond(404,'Not found')
     def do_POST(self):
         if not self.authorized(): return
-        if self.path not in ('/scan','/generate','/draft'):
+        if self.path not in ('/scan','/generate','/draft','/fb-check','/fb-publish'):
             self.respond(404,'Not found'); return
         # Reject cross-origin browser submissions.
         if self.headers.get('Sec-Fetch-Site') not in ('same-origin', 'none'):
@@ -212,10 +340,19 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/generate':
                 args=tuple(form.get(k,[''])[0] for k in ('market','kind','item_id'))
                 threading.Thread(target=generate_draft,args=args,daemon=True).start()
+            elif self.path=='/fb-check':
+                market=form.get('market',[''])[0]
+                if not fb_config(market): self.respond(400,'Invalid configuration'); return
+                fb_check(market)
+            elif self.path=='/fb-publish':
+                try: ident=int(form.get('id',[''])[0])
+                except ValueError: self.respond(400,'Invalid ID'); return
+                if form.get('confirm',[''])[0]!='yes': self.respond(400,'Confirmation required'); return
+                publish_draft(ident,form.get('fingerprint',[''])[0])
             elif not draft_action(form):
                 self.respond(400,'Invalid draft'); return
         self.send_response(303)
-        self.send_header('Location','/' if self.path=='/scan' else '/copywriter')
+        self.send_header('Location','/' if self.path=='/scan' else '/publisher' if self.path.startswith('/fb-') else '/copywriter')
         self.end_headers()
 
 
