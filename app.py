@@ -176,9 +176,13 @@ def draft_action(form):
 
 
 # Facebook Publisher v0.3: explicit manual publish only.
+class FacebookDiagnosticError(ValueError):
+    """An error with a message safe to display in the admin dashboard."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise ValueError('Unexpected redirect')
+        raise FacebookDiagnosticError('Meta Graph API presmerovalo požiadavku (HTTP '+str(code)+')')
 
 def fb_config(market):
     if market not in MARKETS: return None
@@ -190,9 +194,11 @@ def fb_config(market):
 
 def graph(market, path, fields=None):
     cfg=fb_config(market)
-    if not cfg: raise ValueError('Missing configuration')
+    if not cfg: raise FacebookDiagnosticError('Chýba platná konfigurácia stránky alebo verzie Graph API')
     page,token,version=cfg
     url='https://graph.facebook.com/'+version+'/'+path
+    if not re.fullmatch(r'[!-~]+', token):
+        raise FacebookDiagnosticError('Token obsahuje medzeru alebo nepovolený znak')
     headers={'Authorization':'Bearer '+token}
     data=None
     if fields is not None:
@@ -200,18 +206,28 @@ def graph(market, path, fields=None):
         headers['Content-Type']='application/json'
     req=urllib.request.Request(url,data=data,headers=headers)
     with urllib.request.build_opener(NoRedirect()).open(req,timeout=25) as response:
-        result=json.loads(response.read(500000))
-    if not isinstance(result,dict) or 'error' in result: raise ValueError('Graph response error')
+        try:
+            result=json.loads(response.read(500000))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise FacebookDiagnosticError('Meta Graph API vrátilo neplatný JSON') from exc
+    if not isinstance(result,dict) or 'error' in result:
+        raise FacebookDiagnosticError('Meta Graph API vrátilo neočakávanú štruktúru odpovede')
     return result
 
 def fb_identity(market):
     cfg=fb_config(market)
-    if not cfg: raise ValueError('Missing configuration')
+    if not cfg: raise FacebookDiagnosticError('Chýba platná konfigurácia stránky alebo verzie Graph API')
     result=graph(market,'me?fields=id,name')
-    if str(result.get('id'))!=cfg[0]: raise ValueError('Page identity mismatch')
+    actual_id = str(result.get('id', ''))
+    if not re.fullmatch(r'[0-9]{5,30}', actual_id):
+        raise FacebookDiagnosticError('Meta nevrátila platné ID stránky')
+    if actual_id != cfg[0]:
+        raise FacebookDiagnosticError(f'Meta vrátila ID {actual_id}, očakávané ID stránky je {cfg[0]}')
     return str(result.get('name',''))[:200]
 
 def fb_error(exc):
+    if isinstance(exc, FacebookDiagnosticError):
+        return str(exc)
     if isinstance(exc,urllib.error.HTTPError):
         code='HTTP '+str(exc.code)
         try:
@@ -228,7 +244,10 @@ def publish_enabled():
 
 def fb_check(market):
     try: status='OK: '+fb_identity(market)
-    except Exception as exc: status='Chyba: '+fb_error(exc)
+    except Exception as exc:
+        cfg = fb_config(market)
+        version = f' (Graph API {cfg[2]})' if cfg else ''
+        status = 'Chyba: '+fb_error(exc)+version
     with copy_db() as db:
         db.execute('INSERT INTO fb_checks(market,status,created) VALUES(?,?,?)',(market,status,now()))
 
