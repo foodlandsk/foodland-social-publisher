@@ -27,7 +27,7 @@ def dashboard():
     run_rows = ''.join(f'<tr><td>{esc(r["created"])}</td><td>{esc(r["market"])}</td><td>{esc(r["kind"])}</td><td>{esc(r["status"])}</td><td>{r["count"]}</td><td>{esc(r["detail"])}</td></tr>' for r in runs)
     return f'''<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foodland Social Publisher</title><style>
     *{{box-sizing:border-box}}body{{margin:0;background:#f5f7f5;color:#182a22;font:15px system-ui,sans-serif}}header{{background:#154b38;color:white;padding:28px 5vw}}h1{{margin:0;font-size:26px}}main{{max-width:1180px;margin:auto;padding:24px}}section{{background:white;border:1px solid #dce5df;border-radius:12px;padding:20px;margin-bottom:20px;overflow:auto}}table{{border-collapse:collapse;width:100%;min-width:500px}}th,td{{padding:12px;text-align:left;border-bottom:1px solid #e8eee9}}th{{color:#527263;font-size:12px;text-transform:uppercase}}button{{background:#147345;color:white;border:0;border-radius:8px;padding:12px 20px;font-weight:600;cursor:pointer}}.badge{{background:#e8f4e8;color:#166534;border-radius:20px;padding:6px 12px;font-weight:600}}.muted{{color:#64776c}}h2{{margin:0 0 16px;font-size:19px}}
-    </style><header><h1>Foodland Social Publisher</h1><p>Content Scanner + AI Copywriter + Facebook Publisher v0.3</p></header><main><section><span class="badge">Iba manuálne publikovanie</span> <a href="/copywriter">AI Copywriter →</a> · <a href="/publisher">Facebook Publisher →</a><p class="muted">Prvá kontrola vytvorí základ katalógu. Nové záznamy sa následne evidujú na kontrolu.</p><form method="post" action="/scan"><button>Spustiť kontrolu</button></form></section><section><h2>Jazykové mutácie</h2><table><thead><tr><th>Trh</th><th>Doména</th><th>Produkty</th><th>Recepty*</th><th>Články*</th></tr></thead><tbody>{markets}</tbody></table><p class="muted">* Kandidáti z výpisov, vyžadujú redakčnú kontrolu.</p></section><section><h2>História zistených zmien</h2><table><thead><tr><th>Čas UTC</th><th>Trh</th><th>Udalosť</th><th>Obsah</th><th>Stav</th></tr></thead><tbody>{event_rows or '<tr><td colspan="5">Zatiaľ bez zmien.</td></tr>'}</tbody></table></section><section><h2>Posledné kontroly</h2><table><thead><tr><th>Čas UTC</th><th>Trh</th><th>Typ</th><th>Stav</th><th>Počet</th><th>Detail</th></tr></thead><tbody>{run_rows or '<tr><td colspan="6">Zatiaľ bez kontrol.</td></tr>'}</tbody></table></section></main></html>'''
+    </style><header><h1>Foodland Social Publisher</h1><p>Content Scanner + AI Copywriter + Facebook Publisher v0.3</p></header><main><section><span class="badge">Iba manuálne publikovanie</span> <a href="/copywriter">Koncepty a publikovanie →</a><p class="muted">Prvá kontrola vytvorí základ katalógu. Nové záznamy sa následne evidujú na kontrolu.</p><form method="post" action="/scan"><button>Spustiť kontrolu</button></form></section><section><h2>Jazykové mutácie</h2><table><thead><tr><th>Trh</th><th>Doména</th><th>Produkty</th><th>Recepty*</th><th>Články*</th></tr></thead><tbody>{markets}</tbody></table><p class="muted">* Kandidáti z výpisov, vyžadujú redakčnú kontrolu.</p></section><section><h2>História zistených zmien</h2><table><thead><tr><th>Čas UTC</th><th>Trh</th><th>Udalosť</th><th>Obsah</th><th>Stav</th></tr></thead><tbody>{event_rows or '<tr><td colspan="5">Zatiaľ bez zmien.</td></tr>'}</tbody></table></section><section><h2>Posledné kontroly</h2><table><thead><tr><th>Čas UTC</th><th>Trh</th><th>Typ</th><th>Stav</th><th>Počet</th><th>Detail</th></tr></thead><tbody>{run_rows or '<tr><td colspan="6">Zatiaľ bez kontrol.</td></tr>'}</tbody></table></section></main></html>'''
 
 
 
@@ -226,7 +226,7 @@ def copywriter(query):
     for r in drafts:
         cards+=f'<section><h3>{esc(r["title"])} · {esc(r["market"])} · {esc(r["state"])}</h3><p><a href="{esc(r["url"])}" rel="noreferrer">Zdroj / UTM odkaz</a></p><form method="post" action="/draft"><input type="hidden" name="id" value="{r["id"]}"><textarea name="body" maxlength="3000" required rows="6">{esc(r["body"])}</textarea><p><button name="action" value="save">Uložiť</button> <button name="action" value="approve">Schváliť</button> <button name="action" value="reject">Zamietnuť</button></p></form><p>Odkaz sa pripája samostatne: {esc(r["url"])}</p></section>'
     logs=''.join(f'<li>{esc(r["created"])} — {esc(r["status"])}</li>' for r in attempts)
-    return f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foodland AI Copywriter</title><style>body{{font:16px system-ui;background:#f5f7f5;color:#182a22;margin:auto;max-width:1100px;padding:24px}}section{{background:white;padding:20px;border-radius:12px;margin:16px 0;overflow:auto}}table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;text-align:left;border-bottom:1px solid #ddd}}button{{background:#147345;color:white;border:0;padding:10px;border-radius:7px}}button:disabled{{opacity:.5}}textarea{{width:100%;box-sizing:border-box;font:inherit}}input{{padding:8px}}a{{color:#145b3c;overflow-wrap:anywhere}}</style><h1>AI Copywriter v0.4</h1><p><a href="/">← Dashboard</a> | <a href="/copywriter">Obnoviť</a></p><p>Publikovanie len cez <a href="/publisher">Facebook Publisher</a>. API: {"pripravené" if ready else "chýba OPENAI_API_KEY"}. Automatické slovenské koncepty: {"zapnuté" if ready and auto_copy_enabled() else "vypnuté"}. Denný limit pokusov: {esc(os.getenv("COPY_DAILY_LIMIT","5"))}.</p><section><h2>Vybrať obsah</h2><p>Nové slovenské produkty, recepty a články sa spracúvajú po kontrole zdrojov. Koncepty pred schválením skontroluj.</p><form method="get" action="/copywriter"><input name="q" value="{esc(search)}" placeholder="Hľadať názov"><button>Hľadať</button></form><table><tr><th>Trh</th><th>Typ</th><th>Názov</th><th>Akcia</th></tr>{forms}</table></section><h2>Koncepty na schválenie</h2>{cards or "<p>Zatiaľ bez konceptov.</p>"}<section><h2>Posledné pokusy</h2><ul>{logs}</ul></section></html>'
+    return f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foodland · Koncepty a publikovanie</title><style>body{{font:16px system-ui;background:#f5f7f5;color:#182a22;margin:auto;max-width:1100px;padding:24px}}section{{background:white;padding:20px;border-radius:12px;margin:16px 0;overflow:auto}}table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;text-align:left;border-bottom:1px solid #ddd}}button{{background:#147345;color:white;border:0;padding:10px;border-radius:7px}}button:disabled{{opacity:.5}}textarea{{width:100%;box-sizing:border-box;font:inherit}}input{{padding:8px}}a{{color:#145b3c;overflow-wrap:anywhere}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}} nav a{{display:inline-block;margin:0 12px 8px 0}}</style><h1>Foodland · Koncepty a publikovanie</h1><nav aria-label="Redakčný dashboard"><a href="#obsah">Vybrať obsah</a><a href="#koncepty">Koncepty</a><a href="#schvalene">Schválené a pripravené na zverejnenie</a><a href="#historia">História</a><a href="/">Skener</a></nav><p>API: {"pripravené" if ready else "chýba OPENAI_API_KEY"}. Automatické slovenské koncepty: {"zapnuté" if ready and auto_copy_enabled() else "vypnuté"}. Denný limit pokusov: {esc(os.getenv("COPY_DAILY_LIMIT","5"))}.</p><section id="obsah"><h2>Vybrať obsah</h2><p>Nové slovenské produkty, recepty a články sa spracúvajú po kontrole zdrojov. Koncepty pred schválením skontroluj.</p><form method="get" action="/copywriter"><input name="q" value="{esc(search)}" placeholder="Hľadať názov"><button>Hľadať</button></form><table><tr><th>Trh</th><th>Typ</th><th>Názov</th><th>Akcia</th></tr>{forms}</table></section><h2 id="koncepty">Koncepty na schválenie</h2>{cards or "<p>Zatiaľ bez konceptov.</p>"}{publisher_sections()}<details><summary>Posledné pokusy o generovanie</summary><ul>{logs}</ul></details></html>'
 
 def draft_action(form):
     try: ident=int(form.get('id',[''])[0])
@@ -374,7 +374,7 @@ def fb_fingerprint(row):
     import hashlib
     return hashlib.sha256(json.dumps([row['id'],row['market'],row['body'],row['url'],row['updated']],ensure_ascii=False).encode()).hexdigest()
 
-def publisher():
+def publisher_sections():
     with copy_db() as db:
         drafts=db.execute("SELECT * FROM drafts WHERE state='approved' ORDER BY id DESC LIMIT 100").fetchall()
         posts=db.execute("SELECT p.*,d.title FROM fb_posts p JOIN drafts d ON d.id=p.draft_id ORDER BY p.created DESC LIMIT 100").fetchall()
@@ -393,7 +393,7 @@ def publisher():
         link=f'<a href="https://www.facebook.com/{esc(p["post_id"])}">Otvoriť príspevok</a>' if p['status']=='published' and re.fullmatch(r'[0-9]+(?:_[0-9]+)?',p['post_id'] or '') else 'Over ručne na Facebooku; neopakuj naslepo.'
         history+=f'<li>{esc(p["created"])} · {esc(p["title"])} · {esc(p["market"])} · {esc(p["status"])} · {esc(p["detail"])} · {link}</li>'
     log=''.join(f'<li>{esc(r["created"])} · {esc(r["market"])} · {esc(r["status"])}</li>' for r in checks)
-    return f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Facebook Publisher</title><style>body{{font:16px system-ui;background:#f5f7f5;color:#182a22;margin:auto;max-width:1000px;padding:24px}}section{{background:white;padding:20px;border-radius:12px;margin:16px 0}}button{{background:#147345;color:white;border:0;padding:10px;border-radius:7px}}button:disabled{{opacity:.5}}pre{{white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}}li{{margin:8px 0}}a{{color:#145b3c}}</style><h1>Facebook Publisher v0.3</h1><p><a href="/">Dashboard</a> · <a href="/copywriter">AI Copywriter</a></p><p>Manuálne publikovanie pre SK: {"povolené" if publish_enabled("SK") else "vypnuté"}. Zverejnenie vyžaduje potvrdenie pri príspevku.</p><section><h2>Pripojenie stránok</h2><ul>{connections}</ul><h3>Kontroly spojenia</h3><ul>{log}</ul></section><h2>Schválené koncepty</h2>{cards or "<p>Najprv schváľ koncept v AI Copywriteri.</p>"}<section><h2>História publikovania</h2><ul>{history}</ul></section></html>'
+    return f'<h2 id="schvalene">Schválené koncepty</h2>{cards or "<p>Najprv schváľ koncept v AI Copywriteri.</p>"}<section><h2 id="historia">História publikovania</h2><ul>{history}</ul></section><details id="pripojenie"><summary>Pripojenie stránok</summary><p>Manuálne publikovanie pre SK: {"povolené" if publish_enabled("SK") else "vypnuté"}.</p><ul>{connections}</ul><h3>Kontroly spojenia</h3><ul>{log}</ul></details>'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -421,7 +421,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.authorized():
             if self.path=='/': self.respond(200,dashboard(),'text/html; charset=utf-8')
             elif urllib.parse.urlsplit(self.path).path=='/copywriter': self.respond(200,copywriter(urllib.parse.urlsplit(self.path).query),'text/html; charset=utf-8')
-            elif self.path=='/publisher': self.respond(200,publisher(),'text/html; charset=utf-8')
+            elif self.path=='/publisher':
+                self.send_response(303)
+                self.send_header('Location','/copywriter#schvalene')
+                self.end_headers()
             else: self.respond(404,'Not found')
     def do_POST(self):
         if not self.authorized(): return
@@ -456,7 +459,17 @@ class Handler(BaseHTTPRequestHandler):
             elif not draft_action(form):
                 self.respond(400,'Invalid draft'); return
         self.send_response(303)
-        self.send_header('Location','/' if self.path=='/scan' else '/publisher' if self.path.startswith('/fb-') else '/copywriter')
+        location = '/'
+        if self.path != '/scan':
+            anchor = 'koncepty'
+            if self.path == '/fb-publish':
+                anchor = 'historia'
+            elif self.path == '/fb-check':
+                anchor = 'pripojenie'
+            elif self.path == '/draft' and form.get('action') == ['approve']:
+                anchor = 'schvalene'
+            location = '/copywriter#' + anchor
+        self.send_header('Location', location)
         self.end_headers()
 
 
