@@ -37,7 +37,7 @@ import urllib.request
 import urllib.parse
 import sqlite3
 import re
-from scanner import now, allowed_url
+from scanner import Links, fetch, now, allowed_url
 
 COPY_LOCK = threading.Lock()
 LANGS = {'SK':'slovenčina','CZ':'čeština','PL':'poľština','HU':'maďarčina','AT':'nemčina','EN':'angličtina','VI':'vietnamčina'}
@@ -97,7 +97,19 @@ def tracked_url(url, kind):
     query.extend([('utm_source','facebook'),('utm_medium','organic_social'),('utm_campaign','foodland_'+kind)])
     return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
 
-def generate_draft(market,kind,item_id):
+def content_details(record, host):
+    parser = Links()
+    parser.feed(fetch(record['url'], host).decode('utf-8', 'replace'))
+    title = parser.meta.get('og:title', '').strip()
+    description = (parser.meta.get('og:description') or parser.meta.get('description') or '').strip()
+    if not title or not description:
+        raise ValueError('Chýbajú overiteľné údaje na stránke')
+    image = urllib.parse.urljoin(record['url'], parser.meta.get('og:image', ''))
+    return {**record, 'title': title, 'description': description,
+            'image': image if image != record['url'] and allowed_url(image, host) else ''}
+
+
+def generate_draft(market,kind,item_id,verify_source=False):
     if market not in MARKETS or kind not in ('product','recipe','article'): return
     if not COPY_LOCK.acquire(blocking=False): return
     try:
@@ -113,6 +125,8 @@ def generate_draft(market,kind,item_id):
             if count >= min(30,max(1,int(os.getenv('COPY_DAILY_LIMIT','5')))): return
             attempt=db.execute('INSERT INTO copy_attempts(market,kind,item_id,created,status) VALUES(?,?,?,?,?)',(market,kind,item_id,now(),'running')).lastrowid
         try:
+            if verify_source:
+                record = content_details(record, MARKETS[market][0])
             body=ai_generate(market,kind,record)
             with copy_db() as db:
                 db.execute('INSERT OR IGNORE INTO drafts(market,kind,item_id,title,url,image,body,created,updated) VALUES(?,?,?,?,?,?,?,?,?)',
@@ -133,16 +147,34 @@ def generate_draft(market,kind,item_id):
     finally:
         COPY_LOCK.release()
 
+def auto_copy_enabled():
+    return os.getenv('COPY_AUTO', 'true').lower() == 'true'
+
+
 def auto_drafts():
-    if os.getenv('COPY_AUTO','false').lower()!='true' or not os.getenv('OPENAI_API_KEY'): return
+    if not auto_copy_enabled() or not os.getenv('OPENAI_API_KEY'):
+        return
     with copy_db() as db:
-        # Only verified products, not listing candidates; no retries of failed attempts automatically.
-        rows=db.execute("""SELECT DISTINCT e.market,e.kind,e.item_id FROM events e
+        rows = db.execute("""SELECT e.market,e.kind,e.item_id FROM events e
           JOIN items i ON i.market=e.market AND i.kind=e.kind AND i.id=e.item_id
-          WHERE e.event='new_product' AND i.present=1 AND NOT EXISTS
+          WHERE e.market='SK' AND i.present=1
+          AND e.created>=strftime('%Y-%m-%dT%H:%M:%S','now','-7 days')
+          AND ((e.kind='product' AND e.event='new_product')
+            OR (e.kind IN ('recipe','article') AND e.event='new_content_candidate'))
+          AND NOT EXISTS
           (SELECT 1 FROM copy_attempts a WHERE a.market=e.market AND a.kind=e.kind AND a.item_id=e.item_id)
-          ORDER BY e.id LIMIT 5""").fetchall()
-    for r in rows: generate_draft(r['market'],r['kind'],r['item_id'])
+          AND NOT EXISTS
+          (SELECT 1 FROM drafts d WHERE d.market=e.market AND d.kind=e.kind AND d.item_id=e.item_id)
+          GROUP BY e.market,e.kind,e.item_id
+          ORDER BY min(e.id) LIMIT 5""").fetchall()
+    for r in rows:
+        generate_draft(r['market'], r['kind'], r['item_id'], verify_source=r['kind'] != 'product')
+
+
+def scan_and_prepare():
+    if scan(DB):
+        auto_drafts()
+
 
 def copywriter(query):
     search=urllib.parse.parse_qs(query).get('q',[''])[0][:150]
@@ -162,7 +194,7 @@ def copywriter(query):
     for r in drafts:
         cards+=f'<section><h3>{esc(r["title"])} · {esc(r["market"])} · {esc(r["state"])}</h3><p><a href="{esc(r["url"])}" rel="noreferrer">Zdroj / UTM odkaz</a></p><form method="post" action="/draft"><input type="hidden" name="id" value="{r["id"]}"><textarea name="body" maxlength="3000" required rows="6">{esc(r["body"])}</textarea><p><button name="action" value="save">Uložiť</button> <button name="action" value="approve">Schváliť</button> <button name="action" value="reject">Zamietnuť</button></p></form><p>Odkaz sa pripája samostatne: {esc(r["url"])}</p></section>'
     logs=''.join(f'<li>{esc(r["created"])} — {esc(r["status"])}</li>' for r in attempts)
-    return f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foodland AI Copywriter</title><style>body{{font:16px system-ui;background:#f5f7f5;color:#182a22;margin:auto;max-width:1100px;padding:24px}}section{{background:white;padding:20px;border-radius:12px;margin:16px 0;overflow:auto}}table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;text-align:left;border-bottom:1px solid #ddd}}button{{background:#147345;color:white;border:0;padding:10px;border-radius:7px}}button:disabled{{opacity:.5}}textarea{{width:100%;box-sizing:border-box;font:inherit}}input{{padding:8px}}a{{color:#145b3c;overflow-wrap:anywhere}}</style><h1>AI Copywriter v0.2</h1><p><a href="/">← Dashboard</a> | <a href="/copywriter">Obnoviť</a></p><p>Publikovanie len cez <a href="/publisher">Facebook Publisher</a>. API: {"pripravené" if ready else "chýba OPENAI_API_KEY"}. Automatika: {esc(os.getenv("COPY_AUTO","false"))}. Denný limit pokusov: {esc(os.getenv("COPY_DAILY_LIMIT","5"))}.</p><section><h2>Vybrať obsah</h2><p>Recepty a články sú kandidáti — pred generovaním over zdroj. Koncept sa pripraví na pozadí; obnov stránku.</p><form method="get" action="/copywriter"><input name="q" value="{esc(search)}" placeholder="Hľadať názov"><button>Hľadať</button></form><table><tr><th>Trh</th><th>Typ</th><th>Názov</th><th>Akcia</th></tr>{forms}</table></section><h2>Koncepty na schválenie</h2>{cards or "<p>Zatiaľ bez konceptov.</p>"}<section><h2>Posledné pokusy</h2><ul>{logs}</ul></section></html>'
+    return f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foodland AI Copywriter</title><style>body{{font:16px system-ui;background:#f5f7f5;color:#182a22;margin:auto;max-width:1100px;padding:24px}}section{{background:white;padding:20px;border-radius:12px;margin:16px 0;overflow:auto}}table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;text-align:left;border-bottom:1px solid #ddd}}button{{background:#147345;color:white;border:0;padding:10px;border-radius:7px}}button:disabled{{opacity:.5}}textarea{{width:100%;box-sizing:border-box;font:inherit}}input{{padding:8px}}a{{color:#145b3c;overflow-wrap:anywhere}}</style><h1>AI Copywriter v0.4</h1><p><a href="/">← Dashboard</a> | <a href="/copywriter">Obnoviť</a></p><p>Publikovanie len cez <a href="/publisher">Facebook Publisher</a>. API: {"pripravené" if ready else "chýba OPENAI_API_KEY"}. Automatické slovenské koncepty: {"zapnuté" if ready and auto_copy_enabled() else "vypnuté"}. Denný limit pokusov: {esc(os.getenv("COPY_DAILY_LIMIT","5"))}.</p><section><h2>Vybrať obsah</h2><p>Nové slovenské produkty, recepty a články sa spracúvajú po kontrole zdrojov. Koncepty pred schválením skontroluj.</p><form method="get" action="/copywriter"><input name="q" value="{esc(search)}" placeholder="Hľadať názov"><button>Hľadať</button></form><table><tr><th>Trh</th><th>Typ</th><th>Názov</th><th>Akcia</th></tr>{forms}</table></section><h2>Koncepty na schválenie</h2>{cards or "<p>Zatiaľ bez konceptov.</p>"}<section><h2>Posledné pokusy</h2><ul>{logs}</ul></section></html>'
 
 def draft_action(form):
     try: ident=int(form.get('id',[''])[0])
@@ -366,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Sec-Fetch-Site') not in ('same-origin', 'none'):
             self.respond(403,'Forbidden'); return
         if self.path=='/scan':
-            threading.Thread(target=scan,args=(DB,),daemon=True).start()
+            threading.Thread(target=scan_and_prepare,daemon=True).start()
         else:
             try: length=int(self.headers.get('Content-Length','0'))
             except ValueError: length=0
@@ -396,8 +428,7 @@ def scheduler():
     interval = max(300,int(os.getenv('SCAN_INTERVAL_SECONDS','1800')))
     stop = threading.Event()
     while True:
-        scan(DB)
-        auto_drafts()
+        scan_and_prepare()
         stop.wait(interval)
 
 
