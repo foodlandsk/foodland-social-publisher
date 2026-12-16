@@ -192,10 +192,8 @@ def fb_config(market):
     if not re.fullmatch(r'[0-9]{5,30}',page) or not token or not re.fullmatch(r'v[0-9]+\.0',version): return None
     return page,token,version
 
-def graph(market, path, fields=None):
-    cfg=fb_config(market)
-    if not cfg: raise FacebookDiagnosticError('Chýba platná konfigurácia stránky alebo verzie Graph API')
-    page,token,version=cfg
+def graph(cfg, path, fields=None):
+    _,token,version=cfg
     url='https://graph.facebook.com/'+version+'/'+path
     if not re.fullmatch(r'[!-~]+', token):
         raise FacebookDiagnosticError('Token obsahuje medzeru alebo nepovolený znak')
@@ -214,16 +212,33 @@ def graph(market, path, fields=None):
         raise FacebookDiagnosticError('Meta Graph API vrátilo neočakávanú štruktúru odpovede')
     return result
 
-def fb_identity(market):
-    cfg=fb_config(market)
-    if not cfg: raise FacebookDiagnosticError('Chýba platná konfigurácia stránky alebo verzie Graph API')
-    result=graph(market,'me?fields=id,name')
-    actual_id = str(result.get('id', ''))
+def fb_page_credentials(market):
+    cfg = fb_config(market)
+    if not cfg:
+        raise FacebookDiagnosticError('Chýba platná konfigurácia stránky alebo verzie Graph API')
+    page_id, _, version = cfg
+    identity = graph(cfg, 'me?fields=id,name')
+    actual_id = str(identity.get('id', ''))
+    if actual_id == page_id:
+        return cfg, str(identity.get('name', ''))[:200]
     if not re.fullmatch(r'[0-9]{5,30}', actual_id):
-        raise FacebookDiagnosticError('Meta nevrátila platné ID stránky')
-    if actual_id != cfg[0]:
-        raise FacebookDiagnosticError(f'Meta vrátila ID {actual_id}, očakávané ID stránky je {cfg[0]}')
-    return str(result.get('name',''))[:200]
+        raise FacebookDiagnosticError('Meta nevrátila platné ID')
+    pages = graph(cfg, 'me/accounts?fields=id,access_token&limit=100').get('data')
+    if not isinstance(pages, list):
+        raise FacebookDiagnosticError('Meta nevrátila zoznam stránok')
+    for page in pages:
+        if not isinstance(page, dict) or str(page.get('id')) != page_id:
+            continue
+        token = page.get('access_token')
+        if not isinstance(token, str) or not token:
+            break
+        page_cfg = (page_id, token, version)
+        identity = graph(page_cfg, 'me?fields=id,name')
+        if str(identity.get('id')) != page_id:
+            raise FacebookDiagnosticError('Meta nepotvrdila identitu tokenu stránky')
+        return page_cfg, str(identity.get('name', ''))[:200]
+    raise FacebookDiagnosticError(f'Token s ID {actual_id} neposkytuje prístup k stránke {page_id}')
+
 
 def fb_error(exc):
     if isinstance(exc, FacebookDiagnosticError):
@@ -243,7 +258,9 @@ def publish_enabled():
     return os.getenv('FB_PUBLISH_ENABLED','false').lower()=='true'
 
 def fb_check(market):
-    try: status='OK: '+fb_identity(market)
+    try:
+        _, name = fb_page_credentials(market)
+        status = 'OK: '+name
     except Exception as exc:
         cfg = fb_config(market)
         version = f' (Graph API {cfg[2]})' if cfg else ''
@@ -267,7 +284,7 @@ def publish_draft(ident, expected):
                    (ident,row['market'],page,now(),now()))
         db.execute("UPDATE drafts SET state='publishing' WHERE id=?",(ident,))
     try:
-        fb_identity(row['market'])
+        page_cfg, _ = fb_page_credentials(row['market'])
     except Exception as exc:
         # No write request was made, but retain audit record for manual review.
         with copy_db() as db:
@@ -275,7 +292,7 @@ def publish_draft(ident, expected):
             db.execute("UPDATE drafts SET state='publish_blocked' WHERE id=?",(ident,))
         return False
     try:
-        result=graph(row['market'],page+'/feed',{'message':row['body'],'link':row['url'],'published':True})
+        result=graph(page_cfg,page+'/feed',{'message':row['body'],'link':row['url'],'published':True})
         post_id=str(result.get('id',''))
         if not re.fullmatch(r'[0-9]+(?:_[0-9]+)?',post_id): raise ValueError('Missing post ID')
         with copy_db() as db:
