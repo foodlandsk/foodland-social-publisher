@@ -466,16 +466,21 @@ def publish_enabled(market):
     return os.getenv('FB_PUBLISH_ENABLED', 'true' if market == 'SK' else 'false').lower() == 'true'
 
 def foodland_instagram():
-    cfg, _ = fb_page_credentials('SK')
-    page_id = cfg[0]
-    page = graph(cfg, page_id+'?fields=instagram_business_account{id,username}')
+    source_cfg = fb_config('SK')
+    page_cfg, _ = fb_page_credentials('SK')
+    page_id = page_cfg[0]
+    # Meta exposes the Page-to-Instagram link to the originating user token.
+    page = graph(source_cfg, page_id+'?fields=instagram_business_account')
     account = page.get('instagram_business_account')
-    if not isinstance(account, dict) or str(account.get('username', '')).lower() != 'foodland.sk':
-        raise FacebookDiagnosticError('Meta nepotvrdila prepojený účet @foodland.sk')
+    if not isinstance(account, dict):
+        raise FacebookDiagnosticError('Meta API nezobrazila Instagram pre stránku Foodland. Skontroluj oprávnenie instagram_basic na tokene FoodlandPublisher.')
     ident = str(account.get('id', ''))
     if not re.fullmatch(r'[0-9]{5,30}', ident):
         raise FacebookDiagnosticError('Meta nevrátila platné ID Instagramu')
-    return cfg, ident
+    identity = graph(page_cfg, ident+'?fields=id,username')
+    if str(identity.get('id', '')) != ident or str(identity.get('username', '')).lower() != 'foodland.sk':
+        raise FacebookDiagnosticError('Meta API nepotvrdila identitu účtu @foodland.sk')
+    return page_cfg, ident
 
 
 def check_foodland_instagram():
