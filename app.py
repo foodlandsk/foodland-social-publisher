@@ -418,12 +418,31 @@ def fb_error(exc):
 def publish_enabled(market):
     return os.getenv('FB_PUBLISH_ENABLED', 'true' if market == 'SK' else 'false').lower() == 'true'
 
+def check_foodland_instagram():
+    cfg, _ = fb_page_credentials('SK')
+    page_id = cfg[0]
+    page = graph(cfg, page_id+'?fields=instagram_business_account{id,username}')
+    account = page.get('instagram_business_account')
+    if not isinstance(account, dict) or str(account.get('username', '')).lower() != 'foodland.sk':
+        raise FacebookDiagnosticError('Meta nepotvrdila prepojený účet @foodland.sk')
+    ident = str(account.get('id', ''))
+    if not re.fullmatch(r'[0-9]{5,30}', ident):
+        raise FacebookDiagnosticError('Meta nevrátila platné ID Instagramu')
+    result = graph(cfg, ident+'/content_publishing_limit')
+    if not isinstance(result.get('data'), list) or not result['data']:
+        raise FacebookDiagnosticError('Meta nepotvrdila prístup k publikačnému limitu Instagramu')
+    return 'OK: @foodland.sk · publikačný limit dostupný'
+
+
 def fb_check(market):
     try:
-        _, name = fb_page_credentials(market)
-        status = 'OK: '+name
+        if market == 'IG':
+            status = check_foodland_instagram()
+        else:
+            _, name = fb_page_credentials(market)
+            status = 'OK: '+name
     except Exception as exc:
-        cfg = fb_config(market)
+        cfg = fb_config('SK' if market=='IG' else market)
         version = f' (Graph API {cfg[2]})' if cfg else ''
         status = 'Chyba: '+fb_error(exc)+version
     with copy_db() as db:
@@ -479,6 +498,8 @@ def publisher_connections():
     for market in MARKETS:
         cfg=fb_config(market)
         connections+=f'<li>{market} — {("Page ID "+esc(cfg[0])) if cfg else "nepripojené"} <form style="display:inline" method="post" action="/fb-check"><input type="hidden" name="market" value="{market}"><button {"disabled" if not cfg else ""}>Overiť spojenie</button></form></li>'
+    if fb_config('SK'):
+        connections += '<li>Instagram @foodland.sk <form method="post" action="/fb-check"><input type="hidden" name="market" value="IG"><button>Overiť Instagram</button></form></li>'
     log=''.join(f'<li>{esc(r["created"])} · {esc(r["market"])} · {esc(r["status"])}</li>' for r in checks)
     attempts_html = ''.join(f'<li>{esc(r["created"])} · {esc(r["status"])}</li>' for r in attempts)
     return f'<details id="pripojenie"><summary>Pripojenie stránok</summary><ul>{connections}</ul><ul>{log}</ul></details><details><summary>Pokusy o generovanie</summary><ul>{attempts_html}</ul></details>'
@@ -534,7 +555,7 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=generate_draft,args=args,daemon=True).start()
             elif self.path=='/fb-check':
                 market=form.get('market',[''])[0]
-                if not fb_config(market): self.respond(400,'Invalid configuration'); return
+                if not fb_config('SK' if market=='IG' else market): self.respond(400,'Invalid configuration'); return
                 fb_check(market)
             elif self.path=='/fb-publish':
                 try: ident=int(form.get('id',[''])[0])
