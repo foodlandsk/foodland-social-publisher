@@ -55,6 +55,9 @@ def copy_db():
       draft_id INTEGER PRIMARY KEY, market TEXT NOT NULL, page_id TEXT NOT NULL,
       status TEXT NOT NULL, post_id TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '',
       created TEXT NOT NULL, updated TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS ig_posts (
+      draft_id INTEGER PRIMARY KEY, status TEXT NOT NULL, permalink TEXT NOT NULL DEFAULT '',
+      detail TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS fb_checks (
       id INTEGER PRIMARY KEY, market TEXT, status TEXT, created TEXT);
     CREATE TABLE IF NOT EXISTS copy_attempts (
@@ -235,38 +238,68 @@ def catalog_view(db, search, kind):
       <tbody>{forms or '<tr><td colspan="4">Žiadne položky pre tento výber.</td></tr>'}</tbody></table></div></section>'''
 
 
+def instagram_result(d):
+    status = d['ig_status']
+    if not status:
+        return ''
+    label = {'published':'Zverejnené','blocked':'Zablokované pred zverejnením',
+             'sending':'Overiť na Instagrame','uncertain':'Overiť na Instagrame'}[status]
+    link = d['ig_permalink']
+    link_html = f'<a href="{esc(link)}">Otvoriť príspevok na Instagrame</a>' if link else ''
+    return f'<p><strong>Instagram · {label}</strong> {esc(d["ig_detail"])} {link_html}</p>'
+
+
+def channel_form(d, network, enabled):
+    endpoint = 'fb-publish' if network == 'Facebooku' else 'ig-publish'
+    return f'''<form method="post" action="/{endpoint}"><input type="hidden" name="id" value="{d['id']}">
+      <input type="hidden" name="fingerprint" value="{fb_fingerprint(d)}">
+      <label class="confirmation"><input type="checkbox" name="confirm" value="yes" required>
+      Potvrdzujem verejné zverejnenie na {network}.</label>
+      <button {"disabled" if not enabled else ""}>Zverejniť na {network}</button></form>'''
+
+
 def draft_detail(d, view):
-    ident = d['id']
-    market = d['market']
+    ident, market, image = d['id'], d['market'], d['image']
     cfg = fb_config(market)
-    image = d['image']
-    preview = (f'<img class="preview" src="{esc(image)}" alt="" referrerpolicy="no-referrer">'
-               if image and market in MARKETS and allowed_url(image, MARKETS[market][0]) else '')
-    if view in ('review','ready'):
+    is_article = d['kind']=='article'
+    photo = article_photo(image, market)
+    preview = f'<img class="preview" src="{esc(image)}" alt="" referrerpolicy="no-referrer">' if photo else ''
+    editor = ''
+    if d['state'] in ('draft','approved') and d['ig_status'] in (None,'blocked'):
+        image_field = (f'<label>Verejná URL fotky JPEG na Foodland.sk<input type="url" name="image" value="{esc(image)}"></label>'
+                       if is_article else '')
         editor = f'''<form method="post" action="/draft"><input type="hidden" name="id" value="{ident}">
           <label>Text príspevku<textarea name="body" maxlength="3000" required rows="8">{esc(d['body'])}</textarea></label>
-          <div class="actions"><button name="action" value="approve">Schváliť</button>
+          {image_field}<div class="actions"><button name="action" value="approve">Schváliť</button>
           <button class="secondary" name="action" value="save">Uložiť</button>
           <button class="secondary" name="action" value="reject">Zamietnuť</button></div></form>'''
     if view == 'review':
         action = editor
     elif view == 'ready':
-        enabled = publish_enabled(market) and bool(cfg)
-        destination = ('Foodland SK · Facebook' if market == 'SK' else 'Facebook · '+market)
-        destination += (' · '+cfg[0]) if cfg else ' · nepripojené'
-        action = f'''<p class="muted">{esc(destination)}</p><pre>{esc(d['body'])}</pre>
-          <form method="post" action="/fb-publish"><input type="hidden" name="id" value="{ident}">
-          <input type="hidden" name="fingerprint" value="{fb_fingerprint(d)}">
-          <label class="confirmation"><input type="checkbox" name="confirm" value="yes" required>
-          Potvrdzujem verejné zverejnenie tohto príspevku.</label>
-          <button {"disabled" if not enabled else ""}>Zverejniť na Facebooku</button></form><details><summary>Upraviť schválený text</summary>{editor}</details>'''
+        action = f"<pre>{esc(d['body'])}</pre>"
+        if is_article and not photo:
+            action += '<p>Na publikovanie článku pridaj fotku JPEG.</p>'
+        if d['state']=='approved':
+            destination = (('Foodland SK · Facebook' if market=='SK' else 'Facebook · '+market)
+                           + (' · '+cfg[0] if cfg else ' · nepripojené'))
+            action += f'<p class="muted">{esc(destination)}</p>'
+            action += channel_form(d,'Facebooku',publish_enabled(market) and bool(cfg) and (photo or not is_article))
+        if is_article and market=='SK':
+            action += instagram_result(d)
+            if d['ig_status'] in (None,'blocked'):
+                action += '<p class="muted">Instagram · @foodland.sk</p>'
+                if len(d['body'])>2200:
+                    action += '<p>Instagram vyžaduje popis do 2 200 znakov.</p>'
+                action += channel_form(d,'Instagrame',photo and bool(cfg) and len(d['body'])<=2200)
+        if editor:
+            action += f'<details><summary>Upraviť schválený koncept</summary>{editor}</details>'
     else:
         status = d['post_status']
         post_id = d['post_id'] or ''
         link = (f'<a href="https://www.facebook.com/{esc(post_id)}">Otvoriť príspevok na Facebooku</a>'
                 if status=='published' and re.fullmatch(r'[0-9]+(?:_[0-9]+)?',post_id) else '')
         guidance = ('Skontroluj výsledok na Facebooku pred opakovaním.' if status in ('sending','unknown','uncertain') else '')
-        action = f"<pre>{esc(d['body'])}</pre><p>{esc(d['detail'] or guidance)} {link}</p>"
+        action = f"<pre>{esc(d['body'])}</pre><p>{esc(d['detail'] or guidance)} {link}</p>"+instagram_result(d)
     return f'''<article class="panel detail" id="detail"><div class="meta">{esc(KINDS.get(d['kind'],d['kind']))} · {esc(market)}
       <span>{esc(STATES.get(d['state'], 'Overiť na Facebooku'))}</span></div>
       <h2>{esc(d['title'])}</h2><p><a href="{esc(d['url'])}" rel="noreferrer">Otvoriť zdroj</a></p>{preview}{action}</article>'''
@@ -282,14 +315,17 @@ def copywriter(query):
     if kind not in KINDS:
         kind = ''
     selected = params.get('id',[''])[0]
-    conditions = {'review':"d.state='draft'", 'ready':"d.state='approved'",
-                  'history':"d.state NOT IN ('draft','approved')"}
+    conditions = {'review':"d.state='draft'", 'ready':"""d.state='approved' OR (d.kind='article' AND d.market='SK'
+                     AND d.state IN ('published','publish_blocked','publish_uncertain')
+                     AND (g.status IS NULL OR g.status='blocked') AND d.image<>'')""",
+                  'history':"d.state NOT IN ('draft','approved') OR g.status IS NOT NULL"}
     with copy_db() as db:
         if view == 'catalog':
             content = catalog_view(db, search, kind)
         else:
-            rows = db.execute(f"""SELECT d.*,p.status AS post_status,p.post_id,p.detail FROM drafts d
-              LEFT JOIN fb_posts p ON p.draft_id=d.id WHERE {conditions[view]} ORDER BY d.id DESC LIMIT 100""").fetchall()
+            rows = db.execute(f"""SELECT d.*,p.status AS post_status,p.post_id,p.detail,
+              g.status AS ig_status,g.permalink AS ig_permalink,g.detail AS ig_detail FROM drafts d
+              LEFT JOIN fb_posts p ON p.draft_id=d.id LEFT JOIN ig_posts g ON g.draft_id=d.id WHERE {conditions[view]} ORDER BY d.id DESC LIMIT 100""").fetchall()
             active = next((r for r in rows if str(r['id'])==selected), rows[0] if rows else None)
             entries = ''.join(f'<a class="item" href="/copywriter?view={view}&amp;id={r["id"]}#detail" '
                               f'{"aria-current=true" if r==active else ""}><strong>{esc(r["title"])}</strong>'
@@ -332,7 +368,15 @@ def draft_action(form):
     state={'save':'draft','approve':'approved','reject':'rejected'}.get(form.get('action',[''])[0])
     if not state or not body or len(body)>3000: return False
     with copy_db() as db:
-        return bool(db.execute('UPDATE drafts SET body=?,state=?,updated=? WHERE id=? AND state IN (\'draft\',\'approved\',\'rejected\')',(body,state,now(),ident)).rowcount)
+        db.execute('BEGIN IMMEDIATE')
+        draft = db.execute("SELECT * FROM drafts WHERE id=? AND state IN ('draft','approved','rejected')", (ident,)).fetchone()
+        if not draft or db.execute("SELECT 1 FROM ig_posts WHERE draft_id=? AND status<>'blocked'",(ident,)).fetchone():
+            return False
+        image = form.get('image',[draft['image']])[0].strip() if draft['kind']=='article' else draft['image']
+        if image and draft['kind']=='article' and not article_photo(image,draft['market']):
+            return False
+        db.execute('UPDATE drafts SET body=?,image=?,state=?,updated=? WHERE id=?',(body,image,state,now(),ident))
+    return True
 
 
 
@@ -418,7 +462,7 @@ def fb_error(exc):
 def publish_enabled(market):
     return os.getenv('FB_PUBLISH_ENABLED', 'true' if market == 'SK' else 'false').lower() == 'true'
 
-def check_foodland_instagram():
+def foodland_instagram():
     cfg, _ = fb_page_credentials('SK')
     page_id = cfg[0]
     page = graph(cfg, page_id+'?fields=instagram_business_account{id,username}')
@@ -428,6 +472,11 @@ def check_foodland_instagram():
     ident = str(account.get('id', ''))
     if not re.fullmatch(r'[0-9]{5,30}', ident):
         raise FacebookDiagnosticError('Meta nevrátila platné ID Instagramu')
+    return cfg, ident
+
+
+def check_foodland_instagram():
+    cfg, ident = foodland_instagram()
     result = graph(cfg, ident+'/content_publishing_limit')
     if not isinstance(result.get('data'), list) or not result['data']:
         raise FacebookDiagnosticError('Meta nepotvrdila prístup k publikačnému limitu Instagramu')
@@ -458,6 +507,7 @@ def publish_draft(ident, expected):
         if not hmac.compare_digest(fb_fingerprint(row), expected):
             return False
         if not allowed_url(row['url'],MARKETS[row['market']][0]): return False
+        if row['kind']=='article' and not article_photo(row['image'],row['market']): return False
         if db.execute('SELECT 1 FROM fb_posts WHERE draft_id=?',(ident,)).fetchone(): return False
         page=fb_config(row['market'])[0]
         # Durable reservation BEFORE network call. No automatic retry after uncertain outcome.
@@ -473,8 +523,11 @@ def publish_draft(ident, expected):
             db.execute("UPDATE drafts SET state='publish_blocked' WHERE id=?",(ident,))
         return False
     try:
-        result=graph(page_cfg,page+'/feed',{'message':row['body'],'link':row['url'],'published':True})
-        post_id=str(result.get('id',''))
+        if row['kind']=='article':
+            result = graph(page_cfg,page+'/photos',{'url':row['image'],'caption':row['body']+'\n\n'+row['url'],'published':True})
+        else:
+            result = graph(page_cfg,page+'/feed',{'message':row['body'],'link':row['url'],'published':True})
+        post_id = str(result.get('post_id') or result.get('id',''))
         if not re.fullmatch(r'[0-9]+(?:_[0-9]+)?',post_id): raise ValueError('Missing post ID')
         with copy_db() as db:
             db.execute("UPDATE fb_posts SET status='published',post_id=?,updated=? WHERE draft_id=?",(post_id,now(),ident))
@@ -486,9 +539,53 @@ def publish_draft(ident, expected):
             db.execute("UPDATE drafts SET state='publish_uncertain' WHERE id=?",(ident,))
         return False
 
+def article_photo(url, market):
+    return bool(url and len(url)<=2000 and market in MARKETS and allowed_url(url, MARKETS[market][0]))
+
+
+def publish_instagram(ident, expected):
+    with copy_db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        draft = db.execute("""SELECT * FROM drafts WHERE id=? AND market='SK' AND kind='article'
+                             AND state IN ('approved','published','publish_blocked','publish_uncertain')""", (ident,)).fetchone()
+        if not draft or not hmac.compare_digest(fb_fingerprint(draft),expected):
+            return False
+        if not article_photo(draft['image'],'SK') or not 0<len(draft['body'])<=2200:
+            return False
+        reserved = db.execute("""INSERT INTO ig_posts(draft_id,status,updated) VALUES(?,'sending',?)
+                      ON CONFLICT(draft_id) DO UPDATE SET status='sending',detail='',updated=excluded.updated
+                      WHERE ig_posts.status='blocked'""",(ident,now())).rowcount
+        if not reserved:
+            return False
+    status, permalink, detail = 'blocked', '', ''
+    try:
+        cfg, account = foodland_instagram()
+        container = str(graph(cfg,account+'/media',{'image_url':draft['image'],'caption':draft['body']}).get('id',''))
+        if not re.fullmatch(r'[0-9]+', container):
+            raise FacebookDiagnosticError('Meta nevrátila ID fotky na zverejnenie')
+        status = 'uncertain'
+        media_id = str(graph(cfg,account+'/media_publish',{'creation_id':container}).get('id',''))
+        if not re.fullmatch(r'[0-9]+', media_id):
+            raise FacebookDiagnosticError('Meta nepotvrdila ID príspevku')
+        status = 'published'
+        try:
+            candidate = graph(cfg,media_id+'?fields=permalink').get('permalink','')
+            parsed = urllib.parse.urlsplit(candidate)
+            if parsed.scheme=='https' and parsed.netloc in ('www.instagram.com','instagram.com'):
+                permalink = candidate
+        except Exception:
+            pass  # Meta already confirmed publication.
+    except Exception as exc:
+        detail = fb_error(exc)
+    with copy_db() as db:
+        db.execute('UPDATE ig_posts SET status=?,permalink=?,detail=?,updated=? WHERE draft_id=?',
+                   (status,permalink,detail,now(),ident))
+    return status=='published'
+
+
 def fb_fingerprint(row):
     import hashlib
-    return hashlib.sha256(json.dumps([row['id'],row['market'],row['body'],row['url'],row['updated']],ensure_ascii=False).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([row['id'],row['market'],row['body'],row['url'],row['image'],row['updated']],ensure_ascii=False).encode()).hexdigest()
 
 def publisher_connections():
     with copy_db() as db:
@@ -537,7 +634,7 @@ class Handler(BaseHTTPRequestHandler):
             else: self.respond(404,'Not found')
     def do_POST(self):
         if not self.authorized(): return
-        if self.path not in ('/scan','/generate','/draft','/draft-new','/fb-check','/fb-publish'):
+        if self.path not in ('/scan','/generate','/draft','/draft-new','/fb-check','/fb-publish','/ig-publish'):
             self.respond(404,'Not found'); return
         # Reject cross-origin browser submissions.
         if self.headers.get('Sec-Fetch-Site') not in ('same-origin', 'none'):
@@ -557,11 +654,12 @@ class Handler(BaseHTTPRequestHandler):
                 market=form.get('market',[''])[0]
                 if not fb_config('SK' if market=='IG' else market): self.respond(400,'Invalid configuration'); return
                 fb_check(market)
-            elif self.path=='/fb-publish':
+            elif self.path in ('/fb-publish','/ig-publish'):
                 try: ident=int(form.get('id',[''])[0])
                 except ValueError: self.respond(400,'Invalid ID'); return
                 if form.get('confirm',[''])[0]!='yes': self.respond(400,'Confirmation required'); return
-                publish_draft(ident,form.get('fingerprint',[''])[0])
+                publish = publish_instagram if self.path=='/ig-publish' else publish_draft
+                publish(ident,form.get('fingerprint',[''])[0])
             elif self.path=='/draft-new':
                 if not create_manual_draft(form):
                     self.respond(400,'Neplatný koncept'); return
@@ -571,14 +669,14 @@ class Handler(BaseHTTPRequestHandler):
         location = '/'
         if self.path != '/scan':
             view, fragment = 'review', ''
-            if self.path == '/fb-publish':
+            if self.path in ('/fb-publish','/ig-publish'):
                 view = 'history'
             elif self.path == '/fb-check':
                 view, fragment = 'history', '#pripojenie'
             elif self.path == '/draft':
                 view = {'approve':'ready','reject':'history'}.get(form.get('action',[''])[0],'review')
             query = {'view':view}
-            if self.path in ('/draft','/fb-publish'):
+            if self.path in ('/draft','/fb-publish','/ig-publish'):
                 query['id'] = form.get('id',[''])[0]
                 fragment = '#detail'
             location = '/copywriter?' + urllib.parse.urlencode(query) + fragment
