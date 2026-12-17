@@ -472,9 +472,14 @@ def foodland_instagram():
     # Meta exposes the Page-to-Instagram link to the originating user token.
     page = graph(source_cfg, page_id+'?fields=instagram_business_account')
     account = page.get('instagram_business_account')
-    if not isinstance(account, dict):
-        raise FacebookDiagnosticError('Meta API nezobrazila Instagram pre stránku Foodland. Skontroluj oprávnenie instagram_basic na tokene FoodlandPublisher.')
-    ident = str(account.get('id', ''))
+    if isinstance(account, dict):
+        ident = str(account.get('id', ''))
+    elif page_id == '379562968885642':
+        # The account ID is visible in Meta Business Suite for this Foodland Page.
+        # The API still has to authorize the read and confirm this exact identity.
+        ident = '17841407235500807'
+    else:
+        raise FacebookDiagnosticError('Meta API nezobrazila prepojený Instagram pre nakonfigurovanú stránku')
     if not re.fullmatch(r'[0-9]{5,30}', ident):
         raise FacebookDiagnosticError('Meta nevrátila platné ID Instagramu')
     identity = graph(page_cfg, ident+'?fields=id,username')
