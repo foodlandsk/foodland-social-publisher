@@ -253,7 +253,7 @@ def channel_form(d, network, enabled):
     endpoint = 'fb-publish' if network == 'Facebooku' else 'ig-publish'
     return f'''<form method="post" action="/{endpoint}"><input type="hidden" name="id" value="{d['id']}">
       <input type="hidden" name="fingerprint" value="{fb_fingerprint(d)}">
-      <label class="confirmation"><input type="checkbox" name="confirm" value="yes" required>
+      <label class="confirmation"><input type="checkbox" name="confirm" value="yes" required {"disabled" if not enabled else ""}>
       Potvrdzujem verejné zverejnenie na {network}.</label>
       <button {"disabled" if not enabled else ""}>Zverejniť na {network}</button></form>'''
 
@@ -262,12 +262,13 @@ def draft_detail(d, view):
     ident, market, image = d['id'], d['market'], d['image']
     cfg = fb_config(market)
     is_article = d['kind']=='article'
+    instagram = market=='SK'
     photo = article_photo(image, market)
     preview = f'<img class="preview" src="{esc(image)}" alt="" referrerpolicy="no-referrer">' if photo else ''
     editor = ''
     if d['state'] in ('draft','approved') and d['ig_status'] in (None,'blocked'):
         image_field = (f'<label>Verejná URL fotky JPEG na Foodland.sk<input type="url" name="image" value="{esc(image)}"></label>'
-                       if is_article else '')
+                       if is_article or instagram else '')
         editor = f'''<form method="post" action="/draft"><input type="hidden" name="id" value="{ident}">
           <label>Text príspevku<textarea name="body" maxlength="3000" required rows="8">{esc(d['body'])}</textarea></label>
           {image_field}<div class="actions"><button name="action" value="approve">Schváliť</button>
@@ -284,10 +285,12 @@ def draft_detail(d, view):
                            + (' · '+cfg[0] if cfg else ' · nepripojené'))
             action += f'<p class="muted">{esc(destination)}</p>'
             action += channel_form(d,'Facebooku',publish_enabled(market) and bool(cfg) and (photo or not is_article))
-        if is_article and market=='SK':
+        if instagram:
             action += instagram_result(d)
             if d['ig_status'] in (None,'blocked'):
                 action += '<p class="muted">Instagram · @foodland.sk</p>'
+                if not photo:
+                    action += '<p>Doplň fotku JPEG v úprave konceptu. Potom bude možné zverejnenie potvrdiť.</p>'
                 if len(d['body'])>2200:
                     action += '<p>Instagram vyžaduje popis do 2 200 znakov.</p>'
                 action += channel_form(d,'Instagrame',photo and bool(cfg) and len(d['body'])<=2200)
@@ -315,7 +318,7 @@ def copywriter(query):
     if kind not in KINDS:
         kind = ''
     selected = params.get('id',[''])[0]
-    conditions = {'review':"d.state='draft'", 'ready':"""d.state='approved' OR (d.kind='article' AND d.market='SK'
+    conditions = {'review':"d.state='draft'", 'ready':"""d.state='approved' OR (d.market='SK'
                      AND d.state IN ('published','publish_blocked','publish_uncertain')
                      AND (g.status IS NULL OR g.status='blocked') AND d.image<>'')""",
                   'history':"d.state NOT IN ('draft','approved') OR g.status IS NOT NULL"}
@@ -372,8 +375,8 @@ def draft_action(form):
         draft = db.execute("SELECT * FROM drafts WHERE id=? AND state IN ('draft','approved','rejected')", (ident,)).fetchone()
         if not draft or db.execute("SELECT 1 FROM ig_posts WHERE draft_id=? AND status<>'blocked'",(ident,)).fetchone():
             return False
-        image = form.get('image',[draft['image']])[0].strip() if draft['kind']=='article' else draft['image']
-        if image and draft['kind']=='article' and not article_photo(image,draft['market']):
+        image = form.get('image',[draft['image']])[0].strip()
+        if 'image' in form and image and not article_photo(image,draft['market']):
             return False
         db.execute('UPDATE drafts SET body=?,image=?,state=?,updated=? WHERE id=?',(body,image,state,now(),ident))
     return True
@@ -546,7 +549,7 @@ def article_photo(url, market):
 def publish_instagram(ident, expected):
     with copy_db() as db:
         db.execute('BEGIN IMMEDIATE')
-        draft = db.execute("""SELECT * FROM drafts WHERE id=? AND market='SK' AND kind='article'
+        draft = db.execute("""SELECT * FROM drafts WHERE id=? AND market='SK'
                              AND state IN ('approved','published','publish_blocked','publish_uncertain')""", (ident,)).fetchone()
         if not draft or not hmac.compare_digest(fb_fingerprint(draft),expected):
             return False
