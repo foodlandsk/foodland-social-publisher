@@ -198,15 +198,18 @@ def create_manual_draft(form):
     return True
 
 
-def copywriter(query):
-    search=urllib.parse.parse_qs(query).get('q',[''])[0][:150]
-    with copy_db() as db:
-        rows=db.execute("""SELECT i.market,i.kind,i.id,i.payload FROM items i WHERE present=1
-          AND json_extract(payload,'$.title') LIKE ? AND NOT EXISTS
+VIEWS = {'review':'Na kontrolu','ready':'Pripravené na zverejnenie','catalog':'Katalóg obsahu','history':'História'}
+KINDS = {'product':'Produkt','recipe':'Recept','article':'Článok'}
+STATES = {'draft':'Koncept','approved':'Schválené','rejected':'Zamietnuté','published':'Zverejnené',
+          'publishing':'Overiť na Facebooku','publish_blocked':'Publikovanie zablokované',
+          'publish_uncertain':'Overiť na Facebooku','sending':'Overiť na Facebooku','unknown':'Overiť na Facebooku','blocked':'Publikovanie zablokované'}
+
+
+def catalog_view(db, search, kind):
+    rows = db.execute("""SELECT i.market,i.kind,i.id,i.payload FROM items i WHERE present=1
+          AND json_extract(payload,'$.title') LIKE ? AND (?='' OR i.kind=?) AND NOT EXISTS
           (SELECT 1 FROM drafts d WHERE d.market=i.market AND d.kind=i.kind AND d.item_id=i.id)
-          ORDER BY i.first_seen DESC LIMIT 40""",('%'+search+'%',)).fetchall()
-        drafts=db.execute('SELECT * FROM drafts ORDER BY id DESC LIMIT 100').fetchall()
-        attempts=db.execute('SELECT status,created FROM copy_attempts ORDER BY id DESC LIMIT 8').fetchall()
+          ORDER BY i.first_seen DESC LIMIT 40""",('%'+search+'%',kind,kind)).fetchall()
     ready=bool(os.getenv('OPENAI_API_KEY'))
     forms=''
     for r in rows:
@@ -215,18 +218,112 @@ def copywriter(query):
             f'<input type="hidden" name="{key}" value="{esc(r[column])}">'
             for key, column in (('market', 'market'), ('kind', 'kind'), ('item_id', 'id'))
         )
-        forms += (f'<tr><td>{esc(r["market"])}</td><td>{esc(r["kind"])}</td>'
+        forms += (f'<tr><td>{esc(r["market"])}</td><td>{esc(KINDS.get(r["kind"],r["kind"]))}</td>'
                   f'<td><a href="{esc(rec.get("url"))}" rel="noreferrer">{esc(rec.get("title"))}</a></td><td>'
                   f'<form method="post" action="/generate">{item_fields}'
                   f'<button {"disabled" if not ready else ""}>Vygenerovať cez AI</button></form>'
                   f'<details><summary>Napísať ručne</summary><form method="post" action="/draft-new">{item_fields}'
                   '<label>Text konceptu<textarea name="body" maxlength="3000" required rows="4"></textarea></label>'
                   '<button>Uložiť koncept</button></form></details></td></tr>')
-    cards=''
-    for r in drafts:
-        cards+=f'<section><h3>{esc(r["title"])} · {esc(r["market"])} · {esc(r["state"])}</h3><p><a href="{esc(r["url"])}" rel="noreferrer">Zdroj / UTM odkaz</a></p><form method="post" action="/draft"><input type="hidden" name="id" value="{r["id"]}"><textarea name="body" maxlength="3000" required rows="6">{esc(r["body"])}</textarea><p><button name="action" value="save">Uložiť</button> <button name="action" value="approve">Schváliť</button> <button name="action" value="reject">Zamietnuť</button></p></form><p>Odkaz sa pripája samostatne: {esc(r["url"])}</p></section>'
-    logs=''.join(f'<li>{esc(r["created"])} — {esc(r["status"])}</li>' for r in attempts)
-    return f'<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Foodland · Koncepty a publikovanie</title><style>body{{font:16px system-ui;background:#f5f7f5;color:#182a22;margin:auto;max-width:1100px;padding:24px}}section{{background:white;padding:20px;border-radius:12px;margin:16px 0;overflow:auto}}table{{width:100%;border-collapse:collapse}}td,th{{padding:9px;text-align:left;border-bottom:1px solid #ddd}}button{{background:#147345;color:white;border:0;padding:10px;border-radius:7px}}button:disabled{{opacity:.5}}textarea{{width:100%;box-sizing:border-box;font:inherit}}input{{padding:8px}}a{{color:#145b3c;overflow-wrap:anywhere}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}} nav a{{display:inline-block;margin:0 12px 8px 0}}</style><h1>Foodland · Koncepty a publikovanie</h1><nav aria-label="Redakčný dashboard"><a href="#obsah">Vybrať obsah</a><a href="#koncepty">Koncepty</a><a href="#schvalene">Schválené a pripravené na zverejnenie</a><a href="#historia">História</a><a href="/">Skener</a></nav><p>API: {"pripravené" if ready else "chýba OPENAI_API_KEY"}. Automatické slovenské koncepty: {"zapnuté" if ready and auto_copy_enabled() else "vypnuté"}. Denný limit pokusov: {esc(os.getenv("COPY_DAILY_LIMIT","5"))}.</p><section id="obsah"><h2>Vybrať obsah</h2><p>Nové slovenské produkty, recepty a články sa spracúvajú po kontrole zdrojov. Koncepty pred schválením skontroluj.</p><form method="get" action="/copywriter"><input name="q" value="{esc(search)}" placeholder="Hľadať názov"><button>Hľadať</button></form><table><tr><th>Trh</th><th>Typ</th><th>Názov</th><th>Akcia</th></tr>{forms}</table></section><h2 id="koncepty">Koncepty na schválenie</h2>{cards or "<p>Zatiaľ bez konceptov.</p>"}{publisher_sections()}<details><summary>Posledné pokusy o generovanie</summary><ul>{logs}</ul></details></html>'
+
+    options = ''.join(f'<option value="{key}" {"selected" if key==kind else ""}>{name}</option>'
+                      for key,name in KINDS.items())
+    return f'''<section class="panel"><h2>Katalóg obsahu</h2><p class="muted">AI: {"pripravené" if ready else "chýba API kľúč"} · Denný limit: {esc(os.getenv("COPY_DAILY_LIMIT","5"))} · Automatické koncepty: {"zapnuté" if ready and auto_copy_enabled() else "vypnuté"}</p><form method="get" action="/copywriter" class="actions">
+      <input type="hidden" name="view" value="catalog"><label>Názov<input name="q" value="{esc(search)}"></label>
+      <label>Typ obsahu<select name="kind"><option value="">Všetky typy</option>{options}</select></label><button>Hľadať</button></form>
+      <div class="table-wrap"><table><thead><tr><th>Trh</th><th>Typ</th><th>Názov</th><th>Akcia</th></tr></thead>
+      <tbody>{forms or '<tr><td colspan="4">Žiadne položky pre tento výber.</td></tr>'}</tbody></table></div></section>'''
+
+
+def draft_detail(d, view):
+    ident = d['id']
+    market = d['market']
+    cfg = fb_config(market)
+    image = d['image']
+    preview = (f'<img class="preview" src="{esc(image)}" alt="" referrerpolicy="no-referrer">'
+               if image and market in MARKETS and allowed_url(image, MARKETS[market][0]) else '')
+    if view in ('review','ready'):
+        editor = f'''<form method="post" action="/draft"><input type="hidden" name="id" value="{ident}">
+          <label>Text príspevku<textarea name="body" maxlength="3000" required rows="8">{esc(d['body'])}</textarea></label>
+          <div class="actions"><button name="action" value="approve">Schváliť</button>
+          <button class="secondary" name="action" value="save">Uložiť</button>
+          <button class="secondary" name="action" value="reject">Zamietnuť</button></div></form>'''
+    if view == 'review':
+        action = editor
+    elif view == 'ready':
+        enabled = publish_enabled(market) and bool(cfg)
+        destination = ('Foodland SK · Facebook' if market == 'SK' else 'Facebook · '+market)
+        destination += (' · '+cfg[0]) if cfg else ' · nepripojené'
+        action = f'''<p class="muted">{esc(destination)}</p><pre>{esc(d['body'])}</pre>
+          <form method="post" action="/fb-publish"><input type="hidden" name="id" value="{ident}">
+          <input type="hidden" name="fingerprint" value="{fb_fingerprint(d)}">
+          <label class="confirmation"><input type="checkbox" name="confirm" value="yes" required>
+          Potvrdzujem verejné zverejnenie tohto príspevku.</label>
+          <button {"disabled" if not enabled else ""}>Zverejniť na Facebooku</button></form><details><summary>Upraviť schválený text</summary>{editor}</details>'''
+    else:
+        status = d['post_status']
+        post_id = d['post_id'] or ''
+        link = (f'<a href="https://www.facebook.com/{esc(post_id)}">Otvoriť príspevok na Facebooku</a>'
+                if status=='published' and re.fullmatch(r'[0-9]+(?:_[0-9]+)?',post_id) else '')
+        guidance = ('Skontroluj výsledok na Facebooku pred opakovaním.' if status in ('sending','unknown','uncertain') else '')
+        action = f"<pre>{esc(d['body'])}</pre><p>{esc(d['detail'] or guidance)} {link}</p>"
+    return f'''<article class="panel detail" id="detail"><div class="meta">{esc(KINDS.get(d['kind'],d['kind']))} · {esc(market)}
+      <span>{esc(STATES.get(d['state'], 'Overiť na Facebooku'))}</span></div>
+      <h2>{esc(d['title'])}</h2><p><a href="{esc(d['url'])}" rel="noreferrer">Otvoriť zdroj</a></p>{preview}{action}</article>'''
+
+
+def copywriter(query):
+    params = urllib.parse.parse_qs(query)
+    search = params.get('q',[''])[0][:150]
+    view = params.get('view',['catalog' if search else 'review'])[0]
+    if view not in VIEWS:
+        view = 'review'
+    kind = params.get('kind',[''])[0]
+    if kind not in KINDS:
+        kind = ''
+    selected = params.get('id',[''])[0]
+    conditions = {'review':"d.state='draft'", 'ready':"d.state='approved'",
+                  'history':"d.state NOT IN ('draft','approved')"}
+    with copy_db() as db:
+        if view == 'catalog':
+            content = catalog_view(db, search, kind)
+        else:
+            rows = db.execute(f"""SELECT d.*,p.status AS post_status,p.post_id,p.detail FROM drafts d
+              LEFT JOIN fb_posts p ON p.draft_id=d.id WHERE {conditions[view]} ORDER BY d.id DESC LIMIT 100""").fetchall()
+            active = next((r for r in rows if str(r['id'])==selected), rows[0] if rows else None)
+            entries = ''.join(f'<a class="item" href="/copywriter?view={view}&amp;id={r["id"]}#detail" '
+                              f'{"aria-current=true" if r==active else ""}><strong>{esc(r["title"])}</strong>'
+                              f'<small>{esc(KINDS.get(r["kind"],r["kind"]))} · {esc(r["market"])}'
+                              f' · {esc(STATES.get(r["state"],"Overiť na Facebooku"))}</small></a>' for r in rows)
+            content = (f'<div class="work"><aside class="panel"><h2>{VIEWS[view]}</h2>{entries}</aside>'
+                       f'{draft_detail(active,view)}</div>' if active else
+                       f'<section class="panel"><h2>{VIEWS[view]}</h2><p>Zatiaľ tu nie sú žiadne príspevky.</p></section>')
+    nav = ''.join(f'<a href="/copywriter?view={key}" {"aria-current=page" if key==view else ""}>{name}</a>' for key,name in VIEWS.items())
+    settings = publisher_connections() if view=='history' else ''
+    return f'''<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Foodland · Redakčný dashboard</title><style>
+    *{{box-sizing:border-box}}body{{margin:0;background:#f3f6f4;color:#14251e;font:16px/1.5 system-ui,sans-serif}}
+    header{{background:#113b2e;color:#fff}}.shell{{max-width:1180px;margin:auto;padding:20px clamp(14px,4vw,36px)}}
+    .mast,.actions,nav{{display:flex;align-items:center;gap:12px;flex-wrap:wrap}}.mast{{justify-content:space-between}}
+    h1{{margin:0 0 12px;font-size:clamp(23px,3vw,34px)}}h2{{margin:0 0 14px;font-size:22px;line-height:1.25}}
+    a{{color:#14563e;overflow-wrap:anywhere}}header a{{color:#fff}}nav a{{text-decoration:none;padding:9px 13px;border-radius:8px}}
+    nav a[aria-current]{{background:#fff;color:#123b2e;font-weight:700}}.work{{display:grid;grid-template-columns:minmax(230px,330px) minmax(0,1fr);gap:18px;align-items:start}}
+    .panel,main>details{{background:#fff;border:1px solid #d6e2da;border-radius:14px;padding:20px;min-width:0}}
+    .item{{display:block;border:1px solid transparent;border-radius:8px;padding:10px;text-decoration:none;margin-top:3px}}
+    .item[aria-current]{{background:#e8f4ec;border-color:#94bfa6}}.item small{{display:block;color:#405c4e}}
+    .meta,.muted{{color:#405c4e}}.meta span{{border-radius:16px;padding:3px 9px;background:#e8f4ec;margin-left:6px}}
+    button{{background:#176548;color:#fff;border:1px solid transparent;border-radius:8px;padding:9px 14px;font:inherit;cursor:pointer}}
+    button.secondary{{background:#fff;color:#14563e;border-color:#aabdb2}}button:disabled{{opacity:.55;cursor:default}}
+    textarea,input:not([type=checkbox]),select{{display:block;border:1px solid #aabdb2;border-radius:8px;padding:9px;font:inherit;max-width:100%}}
+    textarea{{width:100%;margin:5px 0 12px}}.confirmation{{display:flex;align-items:start;gap:8px;padding:12px;background:#eef5f0;margin:12px 0}}
+    .preview{{width:100%;max-height:300px;object-fit:contain;object-position:left;border-radius:10px}}
+    pre{{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}}details{{margin-top:12px}}summary{{cursor:pointer}}
+    table{{width:100%;border-collapse:collapse}}td,th{{padding:10px;text-align:left;border-bottom:1px solid #dce5df;vertical-align:top}}
+    .table-wrap{{overflow:auto;margin-top:14px}}:focus-visible{{outline:3px solid #c78d26;outline-offset:3px}}
+    @media(max-width:680px){{.work{{grid-template-columns:1fr}}.panel{{padding:14px}}nav{{gap:4px}}nav a{{padding:8px}}}}
+    </style><header><div class="shell"><div class="mast"><h1>Foodland · Redakčný dashboard</h1><a href="/">Skener obsahu</a></div>
+    <nav aria-label="Redakčný dashboard">{nav}</nav></div></header><main class="shell">{content}{settings}</main></html>'''
+
 
 def draft_action(form):
     try: ident=int(form.get('id',[''])[0])
@@ -374,26 +471,17 @@ def fb_fingerprint(row):
     import hashlib
     return hashlib.sha256(json.dumps([row['id'],row['market'],row['body'],row['url'],row['updated']],ensure_ascii=False).encode()).hexdigest()
 
-def publisher_sections():
+def publisher_connections():
     with copy_db() as db:
-        drafts=db.execute("SELECT * FROM drafts WHERE state='approved' ORDER BY id DESC LIMIT 100").fetchall()
-        posts=db.execute("SELECT p.*,d.title FROM fb_posts p JOIN drafts d ON d.id=p.draft_id ORDER BY p.created DESC LIMIT 100").fetchall()
         checks=db.execute("SELECT * FROM fb_checks ORDER BY id DESC LIMIT 15").fetchall()
+        attempts=db.execute("SELECT status,created FROM copy_attempts ORDER BY id DESC LIMIT 8").fetchall()
     connections=''
     for market in MARKETS:
         cfg=fb_config(market)
         connections+=f'<li>{market} — {("Page ID "+esc(cfg[0])) if cfg else "nepripojené"} <form style="display:inline" method="post" action="/fb-check"><input type="hidden" name="market" value="{market}"><button {"disabled" if not cfg else ""}>Overiť spojenie</button></form></li>'
-    cards=''
-    for d in drafts:
-        cfg=fb_config(d['market'])
-        enabled=publish_enabled(d['market']) and bool(cfg)
-        cards+=f'<section><h3>{esc(d["title"])} · {esc(d["market"])}</h3><p>Cieľ: Facebook Page ID {esc(cfg[0]) if cfg else "nepripojená"}</p><pre>{esc(d["body"])}</pre><p><a href="{esc(d["url"])}" rel="noreferrer">Odkaz s UTM</a></p><form method="post" action="/fb-publish"><input type="hidden" name="id" value="{d["id"]}"><input type="hidden" name="fingerprint" value="{fb_fingerprint(d)}"><label><input type="checkbox" name="confirm" value="yes" required> Potvrdzujem verejné zverejnenie presne tohto statusu na uvedenej stránke.</label><p><button {"disabled" if not enabled else ""}>Zverejniť na Facebooku</button></p></form></section>'
-    history=''
-    for p in posts:
-        link=f'<a href="https://www.facebook.com/{esc(p["post_id"])}">Otvoriť príspevok</a>' if p['status']=='published' and re.fullmatch(r'[0-9]+(?:_[0-9]+)?',p['post_id'] or '') else 'Over ručne na Facebooku; neopakuj naslepo.'
-        history+=f'<li>{esc(p["created"])} · {esc(p["title"])} · {esc(p["market"])} · {esc(p["status"])} · {esc(p["detail"])} · {link}</li>'
     log=''.join(f'<li>{esc(r["created"])} · {esc(r["market"])} · {esc(r["status"])}</li>' for r in checks)
-    return f'<h2 id="schvalene">Schválené koncepty</h2>{cards or "<p>Najprv schváľ koncept v AI Copywriteri.</p>"}<section><h2 id="historia">História publikovania</h2><ul>{history}</ul></section><details id="pripojenie"><summary>Pripojenie stránok</summary><p>Manuálne publikovanie pre SK: {"povolené" if publish_enabled("SK") else "vypnuté"}.</p><ul>{connections}</ul><h3>Kontroly spojenia</h3><ul>{log}</ul></details>'
+    attempts_html = ''.join(f'<li>{esc(r["created"])} · {esc(r["status"])}</li>' for r in attempts)
+    return f'<details id="pripojenie"><summary>Pripojenie stránok</summary><ul>{connections}</ul><ul>{log}</ul></details><details><summary>Pokusy o generovanie</summary><ul>{attempts_html}</ul></details>'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -412,7 +500,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(data)))
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
-        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; img-src https:; form-action 'self'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(data)
     def do_GET(self):
@@ -423,7 +511,7 @@ class Handler(BaseHTTPRequestHandler):
             elif urllib.parse.urlsplit(self.path).path=='/copywriter': self.respond(200,copywriter(urllib.parse.urlsplit(self.path).query),'text/html; charset=utf-8')
             elif self.path=='/publisher':
                 self.send_response(303)
-                self.send_header('Location','/copywriter#schvalene')
+                self.send_header('Location','/copywriter?view=ready')
                 self.end_headers()
             else: self.respond(404,'Not found')
     def do_POST(self):
@@ -461,14 +549,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(303)
         location = '/'
         if self.path != '/scan':
-            anchor = 'koncepty'
+            view, fragment = 'review', ''
             if self.path == '/fb-publish':
-                anchor = 'historia'
+                view = 'history'
             elif self.path == '/fb-check':
-                anchor = 'pripojenie'
-            elif self.path == '/draft' and form.get('action') == ['approve']:
-                anchor = 'schvalene'
-            location = '/copywriter#' + anchor
+                view, fragment = 'history', '#pripojenie'
+            elif self.path == '/draft':
+                view = {'approve':'ready','reject':'history'}.get(form.get('action',[''])[0],'review')
+            query = {'view':view}
+            if self.path in ('/draft','/fb-publish'):
+                query['id'] = form.get('id',[''])[0]
+                fragment = '#detail'
+            location = '/copywriter?' + urllib.parse.urlencode(query) + fragment
         self.send_header('Location', location)
         self.end_headers()
 
