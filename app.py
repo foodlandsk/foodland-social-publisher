@@ -4,6 +4,8 @@ import html
 import json
 import os
 import threading
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from scanner import MARKETS, connect, scan
 
@@ -58,6 +60,10 @@ def copy_db():
     CREATE TABLE IF NOT EXISTS ig_posts (
       draft_id INTEGER PRIMARY KEY, status TEXT NOT NULL, permalink TEXT NOT NULL DEFAULT '',
       detail TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS publish_schedule (
+      draft_id INTEGER NOT NULL, channel TEXT NOT NULL, due TEXT NOT NULL,
+      fingerprint TEXT NOT NULL, status TEXT NOT NULL, updated TEXT NOT NULL,
+      PRIMARY KEY(draft_id,channel));
     CREATE TABLE IF NOT EXISTS fb_checks (
       id INTEGER PRIMARY KEY, market TEXT, status TEXT, created TEXT);
     CREATE TABLE IF NOT EXISTS copy_attempts (
@@ -201,7 +207,7 @@ def create_manual_draft(form):
     return True
 
 
-VIEWS = {'review':'Na kontrolu','ready':'Pripravené na zverejnenie','catalog':'Katalóg obsahu','history':'História'}
+VIEWS = {'review':'Na kontrolu','ready':'Pripravené na zverejnenie','catalog':'Katalóg obsahu','schedule':'Kalendár','history':'História'}
 KINDS = {'product':'Produkt','recipe':'Recept','article':'Článok'}
 STATES = {'draft':'Koncept','approved':'Schválené','rejected':'Zamietnuté','published':'Zverejnené',
           'publishing':'Overiť na Facebooku','publish_blocked':'Publikovanie zablokované',
@@ -250,12 +256,23 @@ def instagram_result(d):
 
 
 def channel_form(d, network, enabled):
-    endpoint = 'fb-publish' if network == 'Facebooku' else 'ig-publish'
+    channel = 'FB' if network == 'Facebooku' else 'IG'
+    with copy_db() as db:
+        job = db.execute("SELECT due,status FROM publish_schedule WHERE draft_id=? AND channel=? AND status IN ('pending','running')",(d['id'],channel)).fetchone()
+    if job:
+        return f'<p>{esc(channel)} · Naplánované: {esc(local_time(job["due"]))} · <a href="/copywriter?view=schedule">Kalendár</a></p>'
+    endpoint = 'fb-publish' if network == 'Facebooku' else 'ig-publish' 
     return f'''<form method="post" action="/{endpoint}"><input type="hidden" name="id" value="{d['id']}">
       <input type="hidden" name="fingerprint" value="{fb_fingerprint(d)}">
       <label class="confirmation"><input type="checkbox" name="confirm" value="yes" required {"disabled" if not enabled else ""}>
       Potvrdzujem verejné zverejnenie na {network}.</label>
-      <button {"disabled" if not enabled else ""}>Zverejniť na {network}</button></form>'''
+      <button {"disabled" if not enabled else ""}>Zverejniť na {network}</button></form>
+      <details><summary>Naplánovať na {network}</summary>
+      <form method="post" action="/schedule"><input type="hidden" name="id" value="{d['id']}">
+      <input type="hidden" name="channel" value="{channel}"><input type="hidden" name="fingerprint" value="{fb_fingerprint(d)}">
+      <label>Dátum a čas (Europe/Bratislava)<input type="datetime-local" name="due" required {"disabled" if not enabled else ""}></label>
+      <label class="confirmation"><input type="checkbox" name="confirm" value="yes" required {"disabled" if not enabled else ""}>Potvrdzujem automatické zverejnenie tohto príspevku na {network} v zvolenom čase.</label>
+      <button {"disabled" if not enabled else ""}>Naplánovať</button></form></details>'''
 
 
 def draft_detail(d, view):
@@ -266,7 +283,9 @@ def draft_detail(d, view):
     photo = article_photo(image, market)
     preview = f'<img class="preview" src="{esc(image)}" alt="" referrerpolicy="no-referrer">' if photo else ''
     editor = ''
-    if d['state'] in ('draft','approved') and d['ig_status'] in (None,'blocked'):
+    with copy_db() as db:
+        locked = bool(db.execute("SELECT 1 FROM publish_schedule WHERE draft_id=? AND status IN ('pending','running')",(ident,)).fetchone())
+    if not locked and d['state'] in ('draft','approved') and d['ig_status'] in (None,'blocked'):
         image_field = (f'<label>Verejná URL fotky JPEG na Foodland.sk<input type="url" name="image" value="{esc(image)}"></label>'
                        if is_article or instagram else '')
         editor = f'''<form method="post" action="/draft"><input type="hidden" name="id" value="{ident}">
@@ -296,6 +315,8 @@ def draft_detail(d, view):
                 action += channel_form(d,'Instagrame',photo and bool(cfg) and len(d['body'])<=2200)
         if editor:
             action += f'<details><summary>Upraviť schválený koncept</summary>{editor}</details>'
+        elif locked:
+            action += '<p>Ak chceš upraviť text, zruš čakajúci plán v kalendári.</p>'
     else:
         status = d['post_status']
         post_id = d['post_id'] or ''
@@ -325,6 +346,8 @@ def copywriter(query):
     with copy_db() as db:
         if view == 'catalog':
             content = catalog_view(db, search, kind)
+        elif view == 'schedule':
+            content = schedule_view(db)
         else:
             rows = db.execute(f"""SELECT d.*,p.status AS post_status,p.post_id,p.detail,
               g.status AS ig_status,g.permalink AS ig_permalink,g.detail AS ig_detail FROM drafts d
@@ -373,6 +396,8 @@ def draft_action(form):
     with copy_db() as db:
         db.execute('BEGIN IMMEDIATE')
         draft = db.execute("SELECT * FROM drafts WHERE id=? AND state IN ('draft','approved','rejected')", (ident,)).fetchone()
+        if db.execute("SELECT 1 FROM publish_schedule WHERE draft_id=? AND status IN ('pending','running')",(ident,)).fetchone():
+            return False
         if not draft or db.execute("SELECT 1 FROM ig_posts WHERE draft_id=? AND status<>'blocked'",(ident,)).fetchone():
             return False
         image = form.get('image',[draft['image']])[0].strip()
@@ -510,11 +535,12 @@ def fb_check(market):
     with copy_db() as db:
         db.execute('INSERT INTO fb_checks(market,status,created) VALUES(?,?,?)',(market,status,now()))
 
-def publish_draft(ident, expected):
+def publish_draft(ident, expected, scheduled=False):
     # The fingerprint binds the exact approved text/link the admin previewed.
     with copy_db() as db:
         db.execute('BEGIN IMMEDIATE')
         row=db.execute("SELECT * FROM drafts WHERE id=? AND state='approved'",(ident,)).fetchone()
+        if not schedule_guard(db,ident,'FB',row,scheduled): return False
         if not row or not publish_enabled(row['market']) or not fb_config(row['market']):
             return False
         if not hmac.compare_digest(fb_fingerprint(row), expected):
@@ -556,11 +582,12 @@ def article_photo(url, market):
     return bool(url and len(url)<=2000 and market in MARKETS and allowed_url(url, MARKETS[market][0]))
 
 
-def publish_instagram(ident, expected):
+def publish_instagram(ident, expected, scheduled=False):
     with copy_db() as db:
         db.execute('BEGIN IMMEDIATE')
         draft = db.execute("""SELECT * FROM drafts WHERE id=? AND market='SK'
                              AND state IN ('approved','published','publish_blocked','publish_uncertain')""", (ident,)).fetchone()
+        if not schedule_guard(db,ident,'IG',draft,scheduled): return False
         if not draft or not hmac.compare_digest(fb_fingerprint(draft),expected):
             return False
         if not article_photo(draft['image'],'SK') or not 0<len(draft['body'])<=2200:
@@ -594,6 +621,122 @@ def publish_instagram(ident, expected):
         db.execute('UPDATE ig_posts SET status=?,permalink=?,detail=?,updated=? WHERE draft_id=?',
                    (status,permalink,detail,now(),ident))
     return status=='published'
+
+
+def schedule_fingerprint(row):
+    import hashlib
+    return hashlib.sha256(json.dumps([row['id'],row['market'],row['body'],row['url'],row['image']],ensure_ascii=False).encode()).hexdigest()
+
+
+def schedule_guard(db, ident, channel, row, scheduled):
+    job = db.execute("SELECT status,fingerprint FROM publish_schedule WHERE draft_id=? AND channel=?",(ident,channel)).fetchone()
+    if scheduled:
+        return bool(row and job and job['status']=='running' and hmac.compare_digest(job['fingerprint'],schedule_fingerprint(row)))
+    return not job or job['status'] not in ('pending','running')
+
+
+def local_time(utc):
+    try:
+        return datetime.fromisoformat(utc).astimezone(ZoneInfo('Europe/Bratislava')).strftime('%d.%m.%Y %H:%M %Z')
+    except (ValueError,ZoneInfoNotFoundError):
+        return utc+' UTC'
+
+
+def schedule_post(form):
+    try:
+        ident = int(form.get('id',[''])[0])
+        channel = form.get('channel',[''])[0]
+        if channel not in ('FB','IG') or form.get('confirm') != ['yes']:
+            return False
+        raw = datetime.strptime(form.get('due',[''])[0],'%Y-%m-%dT%H:%M')
+        tz = ZoneInfo('Europe/Bratislava')
+        first, second = raw.replace(tzinfo=tz,fold=0), raw.replace(tzinfo=tz,fold=1)
+        if first.utcoffset()!=second.utcoffset():
+            return False
+        due = first.astimezone(timezone.utc)
+        if due<=datetime.now(timezone.utc):
+            return False
+    except (ValueError,ZoneInfoNotFoundError):
+        return False
+    with copy_db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT * FROM drafts WHERE id=?',(ident,)).fetchone()
+        if not row or not hmac.compare_digest(fb_fingerprint(row),form.get('fingerprint',[''])[0]):
+            return False
+        if not schedule_guard(db,ident,channel,row,False):
+            return False
+        if channel=='FB':
+            if row['state']!='approved' or not publish_enabled(row['market']) or not fb_config(row['market']):
+                return False
+            if row['kind']=='article' and not article_photo(row['image'],row['market']):
+                return False
+            if db.execute('SELECT 1 FROM fb_posts WHERE draft_id=?',(ident,)).fetchone():
+                return False
+        else:
+            if row['market']!='SK' or row['state'] not in ('approved','published','publish_blocked','publish_uncertain'):
+                return False
+            if not fb_config('SK') or not article_photo(row['image'],'SK') or not 0<len(row['body'])<=2200:
+                return False
+            if db.execute("SELECT 1 FROM ig_posts WHERE draft_id=? AND status<>'blocked'",(ident,)).fetchone():
+                return False
+        db.execute("""INSERT INTO publish_schedule(draft_id,channel,due,fingerprint,status,updated)
+                      VALUES(?,?,?,?,'pending',?) ON CONFLICT(draft_id,channel) DO UPDATE SET
+                      due=excluded.due,fingerprint=excluded.fingerprint,status='pending',updated=excluded.updated""",
+                   (ident,channel,due.isoformat(timespec='seconds'),schedule_fingerprint(row),now()))
+    return True
+
+
+def cancel_schedule(form):
+    try:
+        ident = int(form.get('id',[''])[0])
+    except ValueError:
+        return False
+    with copy_db() as db:
+        return bool(db.execute("UPDATE publish_schedule SET status='cancelled',updated=? WHERE draft_id=? AND channel=? AND status='pending'",
+                               (now(),ident,form.get('channel',[''])[0])).rowcount)
+
+
+def schedule_view(db):
+    jobs = db.execute("""SELECT s.*,d.title,d.market FROM publish_schedule s JOIN drafts d ON d.id=s.draft_id
+                         ORDER BY (s.status='pending') DESC,s.due LIMIT 200""").fetchall()
+    labels = {'pending':'Naplánované','running':'Prebieha / overiť výsledok','published':'Zverejnené',
+              'failed':'Nepodarilo sa / skontroluj históriu','cancelled':'Zrušené'}
+    rows = ''
+    for job in jobs:
+        action = (f'<form method="post" action="/schedule-cancel"><input type="hidden" name="id" value="{job["draft_id"]}">'
+                  f'<input type="hidden" name="channel" value="{esc(job["channel"])}"><button class="secondary">Zrušiť plán</button></form>'
+                  if job['status']=='pending' else '')
+        rows += f'<tr><td>{esc(local_time(job["due"]))}</td><td>{esc(job["channel"])}</td><td>{esc(job["title"])}</td><td>{esc(labels.get(job["status"],job["status"]))}</td><td>{action}</td></tr>'
+    return f'<section class="panel"><h2>Publikačný kalendár</h2><p>Časy sú v Europe/Bratislava. Naplánovanie potvrdíš pri schválenom príspevku.</p><div class="table-wrap"><table><tr><th>Čas</th><th>Kanál</th><th>Príspevok</th><th>Stav</th><th>Akcia</th></tr>{rows or "<tr><td colspan=5>Žiadne naplánované príspevky.</td></tr>"}</table></div></section>'
+
+
+def run_scheduled_posts():
+    with copy_db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        job = db.execute("SELECT * FROM publish_schedule WHERE status='pending' AND due<=? ORDER BY due LIMIT 1",(now(),)).fetchone()
+        if not job:
+            return
+        db.execute("UPDATE publish_schedule SET status='running',updated=? WHERE draft_id=? AND channel=?",(now(),job['draft_id'],job['channel']))
+        row = db.execute('SELECT * FROM drafts WHERE id=?',(job['draft_id'],)).fetchone()
+    ok = False
+    try:
+        if row and hmac.compare_digest(schedule_fingerprint(row),job['fingerprint']):
+            publish = publish_draft if job['channel']=='FB' else publish_instagram
+            ok = publish(row['id'],fb_fingerprint(row),scheduled=True)
+    finally:
+        with copy_db() as db:
+            db.execute("UPDATE publish_schedule SET status=?,updated=? WHERE draft_id=? AND channel=? AND status='running'",
+                       ('published' if ok else 'failed',now(),job['draft_id'],job['channel']))
+
+
+def publication_scheduler():
+    stop = threading.Event()
+    while True:
+        try:
+            run_scheduled_posts()
+        except Exception as exc:
+            print('Scheduled publication worker: '+type(exc).__name__, flush=True)
+        stop.wait(10)
 
 
 def fb_fingerprint(row):
@@ -647,7 +790,7 @@ class Handler(BaseHTTPRequestHandler):
             else: self.respond(404,'Not found')
     def do_POST(self):
         if not self.authorized(): return
-        if self.path not in ('/scan','/generate','/draft','/draft-new','/fb-check','/fb-publish','/ig-publish'):
+        if self.path not in ('/scan','/generate','/draft','/draft-new','/fb-check','/fb-publish','/ig-publish','/schedule','/schedule-cancel'):
             self.respond(404,'Not found'); return
         # Reject cross-origin browser submissions.
         if self.headers.get('Sec-Fetch-Site') not in ('same-origin', 'none'):
@@ -673,6 +816,10 @@ class Handler(BaseHTTPRequestHandler):
                 if form.get('confirm',[''])[0]!='yes': self.respond(400,'Confirmation required'); return
                 publish = publish_instagram if self.path=='/ig-publish' else publish_draft
                 publish(ident,form.get('fingerprint',[''])[0])
+            elif self.path in ('/schedule','/schedule-cancel'):
+                action = schedule_post if self.path=='/schedule' else cancel_schedule
+                if not action(form):
+                    self.respond(400,'Neplatný plán alebo čas. Skontroluj schválenie, termín a existujúci plán.'); return
             elif self.path=='/draft-new':
                 if not create_manual_draft(form):
                     self.respond(400,'Neplatný koncept'); return
@@ -684,6 +831,8 @@ class Handler(BaseHTTPRequestHandler):
             view, fragment = 'review', ''
             if self.path in ('/fb-publish','/ig-publish'):
                 view = 'history'
+            elif self.path in ('/schedule','/schedule-cancel'):
+                view = 'schedule'
             elif self.path == '/fb-check':
                 view, fragment = 'history', '#pripojenie'
             elif self.path == '/draft':
@@ -711,4 +860,5 @@ if __name__=='__main__':
     with copy_db(): pass
     if os.getenv('AUTO_SCAN','true').lower()=='true':
         threading.Thread(target=scheduler,daemon=True).start()
+    threading.Thread(target=publication_scheduler,daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.getenv('PORT','8080'))),Handler).serve_forever()
